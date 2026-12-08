@@ -2,7 +2,16 @@ import os
 import sqlite3
 import streamlit as st
 import pandas as pd
-from daily_scanner import init_db, upsert_listing, run_full_scan, generate_daily_report, SUBURBS, SUBURB_PROOF, DB
+from daily_scanner import init_db, upsert_listing, run_full_scan, generate_daily_report, SUBURBS, DB
+
+SUBURB_PROOF = {
+    "Centurion": "https://property24.com",
+    "Montana": "https://property24.com",
+    "Annlin": "https://property24.com",
+    "Faerie Glen": "https://property24.com",
+    "Garsfontein": "https://property24.com",
+    "Valhalla": "https://property24.com",
+}
 
 st.set_page_config(page_title="Pretoria Live Property Engine", layout="wide")
 init_db()
@@ -178,5 +187,3 @@ with t1:
 * **Target Offer for +R{profit:,.0f}/mo (10% Deposit):** **R {d['Offer 10% Dep']:,.0f}**
 * **Rent Needed at Asking Price (0% Dep):** **R {d['0% Req Rent']:,.0f}/mo** (Current Cashflow: R {d['0% Cashflow']:,.0f}/mo)
 * **Rent Needed at Asking Price (10% Dep):** **R {d['10% Req Rent']:,.0f}/mo** (Current Cashflow: R {d['10% Cashflow']:,.0f}/mo)
-* **BRRRR Cash-Out Potential ({ltv}% LTV on R {d['arv']:,.0f} ARV):** **R {d['Cash Out']:,.0f}**
-""")
