@@ -65,26 +65,24 @@ def get_last_scan():
     return row[0] if row else "Never"
 
 def _fetch_one(args):
-    suburb, key = args
+    suburb, _ = args
     q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za'
-    hdrs = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
-    if key.startswith("jina_"):
-        hdrs["Authorization"] = f"Bearer {key}"
     try:
-        r = requests.get("https://jina.ai", params={"q": q}, headers=hdrs, allow_redirects=False, timeout=8)
+        r = requests.get("https://jina.ai", params={"q": q}, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
         if r.status_code != 200:
             return suburb, [], f"HTTP {r.status_code}"
-        items = [{"link": x.get("url", ""), "title": x.get("title", ""), "snippet": x.get("description", "")} for x in r.json().get("data", [])]
+        items = []
+        for title, link in re.findall(r"\[([^\]]{6,100})\]\((https?://[^\)]+)\)", r.text):
+            items.append({"link": link, "title": title, "snippet": ""})
         return suburb, items, "OK"
     except Exception as e:
         return suburb, [], str(e)[:35]
 
 def run_full_scan(force=True, serper_key=""):
     init_db()
-    clean_key = (serper_key or "").strip()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     with ThreadPoolExecutor(max_workers=6) as ex:
-        results = list(ex.map(_fetch_one, [(s, clean_key) for s in SUBURBS]))
+        results = list(ex.map(_fetch_one, [(s, serper_key) for s in SUBURBS]))
     count = 0
     status_msg = "OK"
     for s, items, st_code in results:
@@ -95,13 +93,12 @@ def run_full_scan(force=True, serper_key=""):
         for item in items:
             link = item.get("link", "")
             title = item.get("title", "")
-            snip = item.get("snippet", "")
             if "/for-sale/" not in link:
                 continue
             ref_m = re.search(r"/([A-Za-z]?\d{5,12})(?:[/?#]|$)", link)
             if not ref_m:
                 continue
-            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", f"{title} {snip}")
+            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", title)
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 750000 <= price <= 1050000:
                 upsert_listing({"id": f"REF-{ref_m.group(1).upper()}", "title": title.strip()[:70],
