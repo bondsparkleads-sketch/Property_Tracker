@@ -56,7 +56,7 @@ subs = st.sidebar.multiselect("Suburbs", SUBURBS, default=SUBURBS)
 prange = st.sidebar.slider("Price Range (R)", 500000, 1500000, (800000, 1000000), 25000)
 
 st.title("Pretoria BMV Property & BRRRR Engine")
-t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Search Report & Links", "Add / Update Listing"])
+t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Search Report & Links", "Add / Backup CSV"])
 
 with t2:
     if not os.path.exists("daily_report.md"):
@@ -66,6 +66,16 @@ with t2:
     st.download_button("Download Daily Report (.md)", open("daily_report.md", "rb"), file_name="pretoria_daily_report.md")
 
 with t3:
+    st.subheader("Restore / Upload CSV Backup")
+    up_csv = st.file_uploader("Upload saved CSV backup", type="csv")
+    if up_csv is not None:
+        cdf = pd.read_csv(up_csv)
+        for _, r in cdf.iterrows():
+            upsert_listing(r.to_dict())
+        generate_daily_report()
+        st.success(f"Restored {len(cdf)} listings!")
+
+    st.subheader("Add or Update Single Property")
     with st.form("f1"):
         c1, c2, c3 = st.columns(3)
         lid = c1.text_input("Listing ID")
@@ -95,8 +105,10 @@ with t1:
     df = pd.read_sql_query("SELECT * FROM props", conn)
     conn.close()
     if df.empty:
-        st.info("Click 'Force Search Now' or 'Load Sample Deals' in the left sidebar.")
+        st.info("Click 'Force Search Now', 'Load Sample Deals', or upload a CSV in Tab 3.")
         st.stop()
+
+    st.download_button("Download Full Database Backup (CSV)", df.to_csv(index=False).encode("utf-8"), "pretoria_deals_backup.csv", "text/csv")
 
     df["BMV %"] = (df["curr_p"] / df["mkt_v"] * 100).round(1)
     df["Rent/Price %"] = (df["rent"] / df["curr_p"] * 100).round(2)
