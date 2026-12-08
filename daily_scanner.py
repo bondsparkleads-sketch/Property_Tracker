@@ -1,4 +1,5 @@
 import base64
+import html
 import re
 import sqlite3
 import urllib.parse
@@ -68,15 +69,14 @@ def get_last_scan():
     return row[0] if row else "Never"
 
 def decode_bing_url(url):
-    if "https://bing.com" in url:
-        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-        u = qs.get("u", [""])[0]
-        if u.startswith("a1"):
-            b64 = u[2:] + "=" * ((4 - len(u[2:]) % 4) % 4)
-            try:
-                return base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
-            except Exception:
-                pass
+    url = html.unescape(url or "")
+    m = re.search(r"[?&]u=a1([A-Za-z0-9_-]+)", url)
+    if m:
+        b64 = m.group(1) + "=" * ((4 - len(m.group(1)) % 4) % 4)
+        try:
+            return base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
+        except Exception:
+            pass
     return url
 
 def _fetch_one(args):
