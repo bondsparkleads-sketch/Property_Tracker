@@ -1,7 +1,6 @@
 import json
 import re
 import sqlite3
-import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -58,34 +57,31 @@ def upsert_listing(d):
     conn.commit()
     conn.close()
 
-def verify_active_and_photo(url):
+def check_page_and_photo(url):
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        resp = urllib.request.urlopen(req, timeout=8)
-        final_url = resp.geturl()
+        resp = urllib.request.urlopen(req, timeout=7)
         html = resp.read().decode("utf-8", errors="ignore")
-        dead_phrases = ["no longer available", "listing has expired", "property has been sold", "page not found", "404"]
-        if any(p in html.lower() for p in dead_phrases) or not re.search(r"(\d{7,10}|T\d{6,9})", final_url):
+        dead = ["no longer available", "listing has expired", "property has been sold", "page not found"]
+        if any(p in html.lower() for p in dead):
             return False, ""
         m = re.search(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html, re.I)
         return True, (m.group(1) if m else "")
     except Exception:
         return True, ""
 
-def fetch_candidates(suburb, serper_key=""):
-    q = f'"{suburb}" "for sale" ("R 8" OR "R 9" OR "R8" OR "R9") (site:https://property24.com OR site:privateproperty.co.za/for-sale)'
-    candidates = []
-    if serper_key.strip():
-        try:
-            payload = json.dumps({"q": q, "gl": "za", "tbs": "qdr:m", "num": 15}).encode("utf-8")
-            req = urllib.request.Request("https://serper.dev", data=payload,
-                headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"})
-            res = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
-            for item in res.get("organic", []):
-                candidates.append((item.get("link", ""), item.get("title", ""), item.get("snippet", "")))
-        except Exception:
-            pass
-    return candidates
+def fetch_serper(suburb, serper_key):
+    if not serper_key.strip():
+        return []
+    q = f'"{suburb}" "for sale" (site:https://property24.com OR site:privateproperty.co.za/for-sale)'
+    try:
+        payload = json.dumps({"q": q, "gl": "za", "tbs": "qdr:m", "num": 20}).encode("utf-8")
+        req = urllib.request.Request("https://serper.dev", data=payload,
+            headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"})
+        res = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
+        return res.get("organic", [])
+    except Exception:
+        return []
 
 def run_full_scan(force=False, serper_key=""):
     init_db()
@@ -98,17 +94,20 @@ def run_full_scan(force=False, serper_key=""):
     count = 0
     for s in SUBURBS:
         avg_p, avg_r = SUBURB_AVG[s]
-        for link, title, snip in fetch_candidates(s, serper_key):
-            if not re.search(r"(property24\.com/for-sale/.+/\d{7,10}|privateproperty\.co\.za/for-sale/.+/T\d{6,9})", link):
+        for item in fetch_serper(s, serper_key):
+            link = item.get("link", "")
+            title = item.get("title", "")
+            snip = item.get("snippet", "")
+            ref_m = re.search(r"/([A-Z]?\d{6,10})(?:[/?#]|$)", link)
+            if not ref_m:
                 continue
-            pm = re.search(r"R\s?([89]\d{2}[\s,]?\d{3}|1[\s,]?000[\s,]?000)", f"{title} {snip}")
+            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", f"{title} {snip}")
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 800000 <= price <= 1000000:
-                is_live, img = verify_active_and_photo(link)
+                is_live, img = check_page_and_photo(link)
                 if not is_live:
                     continue
-                ref_m = re.search(r"(\d{7,10}|T\d{6,9})", link)
-                ref_id = f"REF-{ref_m.group(1)}" if ref_m else f"REF-{abs(hash(link)) % 100000}"
+                ref_id = f"REF-{ref_m.group(1)}"
                 upsert_listing({"id": ref_id, "title": title.strip()[:70], "suburb": s, "url": link, "img": img,
                                 "curr_p": price, "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
                                 "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
@@ -127,7 +126,7 @@ def generate_daily_report(stamp=None):
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
     if not rows:
-        lines.append("- No active properties saved yet. Add your Serper.dev API key in the sidebar and click **Force Search Now**.")
+        lines.append("- No active properties matched R800k–R1m on this run. Check your Serper API key in the sidebar and click **Force Search Now**.")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         pct_of_mv = (cp / mv) * 100 if mv else 100
         discount_pct = 100.0 - pct_of_mv
@@ -140,3 +139,4 @@ def generate_daily_report(stamp=None):
         lines.append(f"* **Verifiable Proof Links:** [Active Property Listing]({url}) | [Verify {sub} Suburb Comps & Trends]({proof_url})\n")
     with open("daily_report.md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+# END
