@@ -1,6 +1,5 @@
 import re
 import sqlite3
-import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import requests
@@ -67,12 +66,12 @@ def get_last_scan():
 
 def _fetch_one(args):
     suburb, key = args
-    q = urllib.parse.quote(f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za')
+    q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za'
     hdrs = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
     if key.startswith("jina_"):
         hdrs["Authorization"] = f"Bearer {key}"
     try:
-        r = requests.get(f"https://jina.ai{q}", headers=hdrs, timeout=8)
+        r = requests.get("https://jina.ai", params={"q": q}, headers=hdrs, allow_redirects=False, timeout=8)
         if r.status_code != 200:
             return suburb, [], f"HTTP {r.status_code}"
         items = [{"link": x.get("url", ""), "title": x.get("title", ""), "snippet": x.get("description", "")} for x in r.json().get("data", [])]
