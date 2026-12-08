@@ -1,5 +1,8 @@
+import json
 import re
 import sqlite3
+import urllib.parse
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import requests
@@ -65,18 +68,24 @@ def get_last_scan():
     return row[0] if row else "Never"
 
 def _fetch_one(args):
-    suburb, _ = args
-    q = f"{suburb} Pretoria property for sale R850 000 OR R900 000 OR R950 000 property24 privateproperty"
+    suburb, key = args
+    clean_key = re.sub(r"[^a-zA-Z0-9]", "", key or "")
+    q = f"{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za"
+    if clean_key:
+        try:
+            r = requests.post("https://serper.dev",
+                headers={"X-API-KEY": clean_key, "Content-Type": "application/json"},
+                json={"q": q, "gl": "za", "num": 20}, timeout=8)
+            if r.status_code == 200:
+                return suburb, r.json().get("organic", []), "OK (Serper)", str(r.json().get("organic", [])[:1])[:350]
+        except Exception:
+            pass
     try:
-        r = requests.get("https://jina.ai", params={"q": q}, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
-        if r.status_code != 200:
-            return suburb, [], f"HTTP {r.status_code}", ""
-        items = []
-        for m in re.finditer(r"\[([^\]]{5,120})\]\((https?://[^\s\)]+)\)", r.text):
-            title, link = m.group(1), m.group(2)
-            ctx = r.text[m.start():m.end() + 300]
-            items.append({"link": link, "title": title, "snippet": ctx})
-        return suburb, items, "OK", r.text[:400]
+        rss_url = f"https://bing.com{urllib.parse.quote(q)}&format=rss"
+        r = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
+        root = ET.fromstring(r.text)
+        items = [{"link": it.findtext("link") or "", "title": it.findtext("title") or "", "snippet": it.findtext("description") or ""} for it in root.findall(".//item")]
+        return suburb, items, ("OK (Bing RSS)" if items else "0 RSS items"), r.text[:350]
     except Exception as e:
         return suburb, [], str(e)[:35], ""
 
@@ -91,30 +100,27 @@ def run_full_scan(force=True, serper_key=""):
     for s, items, st_code, sample in results:
         if sample and not raw_sample:
             raw_sample = sample
-        if st_code != "OK":
-            status_msg = st_code
-            continue
+        status_msg = st_code
         avg_p, avg_r = SUBURB_AVG[s]
         for item in items:
             link = item.get("link", "")
             title = item.get("title", "")
             snip = item.get("snippet", "")
-            if not any(d in link for d in ["property24.com", "privateproperty.co.za", "iolproperty.co.za", "myroof.co.za", "sahometraders.co.za"]):
+            if not any(d in link for d in ["property24.com", "privateproperty.co.za", "iolproperty.co.za", "myroof.co.za"]):
                 continue
             ref_m = re.search(r"([A-Za-z]?\d{5,12})", link)
             ref_id = f"REF-{ref_m.group(1).upper()}" if ref_m else f"REF-{abs(hash(link)) % 1000000}"
-            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", snip)
+            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", f"{title} {snip}")
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 750000 <= price <= 1050000:
                 upsert_listing({"id": ref_id, "title": title.strip()[:70],
-                    "suburb": s, "url": link, "img": "", "curr_p": price,
+                    "suburb": s, "url": link, "img": item.get("imageUrl", ""), "curr_p": price,
                     "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
                     "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
                 count += 1
     stamp = f"{now_str} ({status_msg})"
     conn = sqlite3.connect(DB)
     conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_scan', ?)", (stamp,))
-    conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('raw_sample', ?)", (raw_sample,))
     conn.commit()
     conn.close()
     generate_daily_report(stamp, raw_sample)
@@ -127,7 +133,7 @@ def generate_daily_report(stamp=None, raw_sample=""):
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
     if not rows:
-        lines.append("- No listings saved yet. Check the raw search feed output below to see what Jina returned:\n")
+        lines.append("- No listings saved yet. Check the raw search feed output below:\n")
         if raw_sample:
             lines.append(f"```text\n{raw_sample}\n```")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
