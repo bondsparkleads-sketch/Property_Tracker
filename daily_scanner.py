@@ -69,7 +69,7 @@ def get_last_scan():
     return row[0] if row else "Never"
 
 def decode_bing_url(url):
-    url = html.unescape(url or "")
+    url = urllib.parse.unquote(html.unescape(url or ""))
     m = re.search(r"[?&]u=a1([A-Za-z0-9_-]+)", url)
     if m:
         b64 = m.group(1) + "=" * ((4 - len(m.group(1)) % 4) % 4)
@@ -77,7 +77,8 @@ def decode_bing_url(url):
             return base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
         except Exception:
             pass
-    return url
+    dm = re.search(r"(https?://(?:www\.)?(?:property24\.com|privateproperty\.co\.za|iolproperty\.co\.za|myroof\.co\.za)[^\s\"'<>]+)", url)
+    return dm.group(1) if dm else url
 
 def _fetch_one(args):
     suburb, _ = args
@@ -86,7 +87,10 @@ def _fetch_one(args):
         r = requests.get("https://bing.com", params={"q": q, "format": "rss"},
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
         root = ET.fromstring(r.text)
-        items = [{"link": decode_bing_url(it.findtext("link") or ""), "title": it.findtext("title") or "", "snippet": it.findtext("description") or ""} for it in root.findall(".//item")]
+        items = []
+        for it in root.findall(".//item"):
+            raw_l = (it.findtext("guid") or "") + " " + (it.findtext("link") or "") + " " + (it.findtext("description") or "")
+            items.append({"link": decode_bing_url(raw_l), "title": it.findtext("title") or "", "snippet": it.findtext("description") or "", "raw": it.findtext("link") or ""})
         return suburb, items, f"OK (Bing: {len(items)})"
     except Exception as e:
         return suburb, [], f"Bing Err: {str(e)[:25]}"
@@ -98,10 +102,13 @@ def run_full_scan(force=True, serper_key=""):
         results = list(ex.map(_fetch_one, [(s, serper_key) for s in SUBURBS]))
     count = 0
     status_msg = "OK"
+    sample_link = ""
     for s, items, st_code in results:
         status_msg = st_code
         avg_p, avg_r = SUBURB_AVG[s]
         for item in items:
+            if not sample_link:
+                sample_link = f"Decoded: {item.get('link')} | Raw: {item.get('raw')}"
             link = item.get("link", "")
             title = item.get("title", "")
             snip = item.get("snippet", "")
@@ -122,17 +129,17 @@ def run_full_scan(force=True, serper_key=""):
     conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_scan', ?)", (stamp,))
     conn.commit()
     conn.close()
-    generate_daily_report(stamp)
+    generate_daily_report(stamp, sample_link)
     return count, stamp
 
-def generate_daily_report(stamp=None):
+def generate_daily_report(stamp=None, sample_link=""):
     stamp = stamp or datetime.now().strftime("%Y-%m-%d %H:%M")
     conn = sqlite3.connect(DB)
     rows = conn.execute("SELECT id, title, suburb, curr_p, mkt_v, rent, dropped, drop_amt, url, img FROM props").fetchall()
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
     if not rows:
-        lines.append("- No listings saved yet. Click **Force Search Now** in the sidebar.")
+        lines.append(f"- No listings saved yet. Sample URL captured: `{sample_link}`")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         pct_of_mv = (cp / mv) * 100 if mv else 100
         discount_pct = 100.0 - pct_of_mv
