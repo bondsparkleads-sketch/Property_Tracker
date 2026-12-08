@@ -66,14 +66,16 @@ def get_last_scan():
 
 def _fetch_one(args):
     suburb, _ = args
-    q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za'
+    q = f"{suburb} Pretoria property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 property24 privateproperty"
     try:
-        r = requests.get("https://jina.ai", params={"q": q}, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        r = requests.get("https://jina.ai", params={"q": q}, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
         if r.status_code != 200:
             return suburb, [], f"HTTP {r.status_code}"
         items = []
-        for title, link in re.findall(r"\[([^\]]{6,100})\]\((https?://[^\)]+)\)", r.text):
-            items.append({"link": link, "title": title, "snippet": ""})
+        for m in re.finditer(r"\[([^\]]{5,120})\]\((https?://[^\s\)]+)\)", r.text):
+            title, link = m.group(1), m.group(2)
+            ctx = r.text[m.start():m.end() + 280]
+            items.append({"link": link, "title": title, "snippet": ctx})
         return suburb, items, "OK"
     except Exception as e:
         return suburb, [], str(e)[:35]
@@ -93,12 +95,13 @@ def run_full_scan(force=True, serper_key=""):
         for item in items:
             link = item.get("link", "")
             title = item.get("title", "")
-            if "/for-sale/" not in link:
+            snip = item.get("snippet", "")
+            if not any(d in link for d in ["property24.com", "privateproperty.co.za", "iolproperty.co.za", "myroof.co.za"]):
                 continue
             ref_m = re.search(r"/([A-Za-z]?\d{5,12})(?:[/?#]|$)", link)
             if not ref_m:
                 continue
-            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", title)
+            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", snip)
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 750000 <= price <= 1050000:
                 upsert_listing({"id": f"REF-{ref_m.group(1).upper()}", "title": title.strip()[:70],
