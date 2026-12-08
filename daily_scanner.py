@@ -1,6 +1,6 @@
-import json
 import re
 import sqlite3
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import requests
@@ -67,24 +67,23 @@ def get_last_scan():
 
 def _fetch_one(args):
     suburb, key = args
-    q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 (site:property24.com OR site:privateproperty.co.za)'
+    q = urllib.parse.quote(f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za')
+    hdrs = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+    if key.startswith("jina_"):
+        hdrs["Authorization"] = f"Bearer {key}"
     try:
-        r = requests.post("https://serper.dev",
-            headers={"X-API-KEY": key, "Content-Type": "application/json"},
-            data=json.dumps({"q": q, "gl": "za", "num": 15}), timeout=4)
+        r = requests.get(f"https://jina.ai{q}", headers=hdrs, timeout=8)
         if r.status_code != 200:
             return suburb, [], f"HTTP {r.status_code}"
-        return suburb, r.json().get("organic", []), "OK"
+        items = [{"link": x.get("url", ""), "title": x.get("title", ""), "snippet": x.get("description", "")} for x in r.json().get("data", [])]
+        return suburb, items, "OK"
     except Exception as e:
         return suburb, [], str(e)[:35]
 
 def run_full_scan(force=True, serper_key=""):
     init_db()
-    clean_key = re.sub(r"[^a-zA-Z0-9]", "", serper_key or "")
+    clean_key = (serper_key or "").strip()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-    if not clean_key:
-        stamp = f"{now_str} (Missing API Key)"
-        return 0, stamp
     with ThreadPoolExecutor(max_workers=6) as ex:
         results = list(ex.map(_fetch_one, [(s, clean_key) for s in SUBURBS]))
     count = 0
@@ -107,7 +106,7 @@ def run_full_scan(force=True, serper_key=""):
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 750000 <= price <= 1050000:
                 upsert_listing({"id": f"REF-{ref_m.group(1).upper()}", "title": title.strip()[:70],
-                    "suburb": s, "url": link, "img": item.get("imageUrl", ""), "curr_p": price,
+                    "suburb": s, "url": link, "img": "", "curr_p": price,
                     "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
                     "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
                 count += 1
@@ -126,7 +125,7 @@ def generate_daily_report(stamp=None):
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
     if not rows:
-        lines.append("- No listings saved yet. Paste your Serper API key in the sidebar and click **Force Search Now**.")
+        lines.append("- No listings saved yet. Click **Force Search Now** in the sidebar.")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         pct_of_mv = (cp / mv) * 100 if mv else 100
         discount_pct = 100.0 - pct_of_mv
