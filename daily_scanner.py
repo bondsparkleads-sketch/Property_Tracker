@@ -1,6 +1,7 @@
 import json
 import re
 import sqlite3
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -62,10 +63,9 @@ def fetch_serper(suburb, serper_key):
     if not serper_key:
         return [], "No Serper API Key provided"
     q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 (site:property24.com OR site:privateproperty.co.za)'
+    params = urllib.parse.urlencode({"q": q, "gl": "za", "num": 15, "apiKey": serper_key})
     try:
-        payload = json.dumps({"q": q, "gl": "za", "num": 15}).encode("utf-8")
-        req = urllib.request.Request("https://serper.dev", data=payload,
-            headers={"X-API-KEY": serper_key, "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(f"https://serper.dev?{params}", headers={"User-Agent": "Mozilla/5.0"})
         res = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
         return res.get("organic", []), "OK"
     except Exception as e:
