@@ -58,20 +58,25 @@ def upsert_listing(d):
 
 def fetch_serper(suburb, serper_key):
     serper_key = re.sub(r"[^a-zA-Z0-9]", "", serper_key or "")
-    if not serper_key:
-        return [], "No Serper API Key provided"
     q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 (site:property24.com OR site:privateproperty.co.za)'
-    hdrs = {"X-API-KEY": serper_key, "Content-Type": "application/json", "User-Agent": "curl/8.0"}
-    body = {"q": q, "gl": "za", "num": 15}
+    if serper_key:
+        for host in ["https://serper.dev", "https://serper.dev"]:
+            try:
+                r = requests.post(host, headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                                  json={"q": q, "gl": "za", "num": 15}, timeout=12)
+                if r.status_code == 200:
+                    return r.json().get("organic", []), "OK"
+            except Exception:
+                pass
     try:
-        r = requests.post("https://serper.dev", headers=hdrs, json=body, allow_redirects=False, timeout=15)
-        if r.status_code in (301, 302, 307, 308) and r.headers.get("Location"):
-            r = requests.post(r.headers["Location"], headers=hdrs, json=body, allow_redirects=False, timeout=15)
-        if r.status_code != 200:
-            return [], f"HTTP {r.status_code} ({r.headers.get('server', '')}): {r.text[:60]}"
-        return r.json().get("organic", []), "OK"
+        r = requests.post("https://duckduckgo.com", data={"q": q},
+                          headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}, timeout=15)
+        items = []
+        for href, title in re.findall(r'<a[^>]+href="(https?://[^"]+)"[^>]*class="result-link"[^>]*>(.*?)</a>', r.text):
+            items.append({"link": href, "title": re.sub(r"<[^>]+>", "", title), "snippet": ""})
+        return items, ("OK" if items else "No search results returned")
     except Exception as e:
-        return [], f"API Error: {str(e)}"
+        return [], f"Search Error: {str(e)}"
 
 def run_full_scan(force=False, serper_key=""):
     init_db()
@@ -88,7 +93,7 @@ def run_full_scan(force=False, serper_key=""):
         items, status = fetch_serper(s, serper_key)
         if status != "OK":
             last_err = status
-            break
+            continue
         for item in items:
             link = item.get("link", "")
             title = item.get("title", "")
