@@ -1,7 +1,7 @@
 import re
 import sqlite3
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 
 DB = "pretoria.db"
 SUBURBS = ["Centurion", "Montana", "Annlin", "Faerie Glen", "Garsfontein", "Valhalla"]
@@ -22,6 +22,7 @@ def init_db():
         init_p REAL, curr_p REAL, mkt_v REAL, rent REAL,
         rates REAL, levies REAL, reno REAL, arv REAL, arv_rent REAL,
         dropped INT, drop_amt REAL, updated TEXT)""")
+    conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     conn.commit()
     conn.close()
 
@@ -69,12 +70,35 @@ def fetch_suburb_listings(suburb):
         pass
     return found
 
-def generate_daily_report():
+def run_full_scan(force=False):
+    init_db()
+    conn = sqlite3.connect(DB)
+    row = conn.execute("SELECT v FROM meta WHERE k='last_scan'").fetchone()
+    now = datetime.now()
+    if not force and row:
+        last_dt = datetime.strptime(row[0], "%Y-%m-%d %H:%M")
+        if now - last_dt < timedelta(hours=24):
+            conn.close()
+            return False, row[0]
+    total = 0
+    for s in SUBURBS:
+        items = fetch_suburb_listings(s)
+        total += len(items)
+        for item in items:
+            upsert_listing(item)
+    stamp = now.strftime("%Y-%m-%d %H:%M")
+    conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_scan', ?)", (stamp,))
+    conn.commit()
+    conn.close()
+    generate_daily_report(stamp)
+    return True, stamp
+
+def generate_daily_report(stamp=None):
+    stamp = stamp or datetime.now().strftime("%Y-%m-%d %H:%M")
     conn = sqlite3.connect(DB)
     rows = conn.execute("SELECT id, title, suburb, curr_p, mkt_v, rent, dropped, drop_amt, url FROM props").fetchall()
     conn.close()
-    lines = [f"### Daily Pretoria Property Search Report ({datetime.now().strftime('%Y-%m-%d %H:%M')} SAST)\n"]
-    lines.append("#### 1. Qualifying Deals & Direct Listing Links")
+    lines = [f"### Daily Pretoria Property Search Report (Last Scan: {stamp})\n", "#### 1. Qualifying Deals & Direct Listing Links"]
     qual = 0
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url in rows:
         bmv = (cp / mv) * 100 if mv else 100
@@ -84,16 +108,9 @@ def generate_daily_report():
             dtag = f" **[PRICE DROP: -R{drop_amt:,.0f}]**" if dropped else ""
             lines.append(f"- **{sub} | {title}**{dtag} — Asking: **R{cp:,.0f}** ({bmv:.1f}% BMV) | Rent: **R{rent:,.0f}/mo** ({gy:.1f}% Gross) | [View Listing]({url})")
     if qual == 0:
-        lines.append("- No new listings matched all strict <75% BMV & >12% Gross Yield rules on this run.")
+        lines.append("- No listings matched all strict <75% BMV & >12% Gross Yield rules on this run.")
     lines.append("\n#### 2. Live Suburb Search Links (R800k – R1m Filter Sources)")
     for s, info in SUBURB_DATA.items():
         lines.append(f"- **{s}:** [Private Property Search]({info['pp']}) | [Property24 Search]({info['p24']})")
     with open("daily_report.md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
-
-if __name__ == "__main__":
-    init_db()
-    for s in SUBURBS:
-        for item in fetch_suburb_listings(s):
-            upsert_listing(item)
-    generate_daily_report()
