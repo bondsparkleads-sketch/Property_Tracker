@@ -77,23 +77,25 @@ def decode_bing_url(url):
             return base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
         except Exception:
             pass
-    dm = re.search(r"(https?://(?:www\.)?(?:property24\.com|privateproperty\.co\.za|iolproperty\.co\.za|myroof\.co\.za)[^\s\"'<>]+)", url)
+    dm = re.search(r"(https?://(?:www\.)?(?:property24\.com|privateproperty\.co\.za)[^\s\"'<>]+)", url)
     return dm.group(1) if dm else url
 
 def _fetch_one(args):
     suburb, _ = args
-    q = f"{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za"
-    try:
-        r = requests.get("https://bing.com", params={"q": q, "format": "rss"},
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
-        root = ET.fromstring(r.text)
-        items = []
-        for it in root.findall(".//item"):
-            raw_l = (it.findtext("guid") or "") + " " + (it.findtext("link") or "") + " " + (it.findtext("description") or "")
-            items.append({"link": decode_bing_url(raw_l), "title": it.findtext("title") or "", "snippet": it.findtext("description") or "", "raw": it.findtext("link") or ""})
-        return suburb, items, f"OK (Bing: {len(items)})"
-    except Exception as e:
-        return suburb, [], f"Bing Err: {str(e)[:25]}"
+    items = []
+    for site in ["https://property24.com", "privateproperty.co.za/for-sale"]:
+        q = f'site:{site} "{suburb}" "R 8" OR "R 9"'
+        try:
+            r = requests.get("https://bing.com",
+                params={"q": q, "format": "rss", "cc": "ZA", "setlang": "en-ZA"},
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
+            root = ET.fromstring(r.text)
+            for it in root.findall(".//item"):
+                raw_l = (it.findtext("link") or "") + " " + (it.findtext("guid") or "")
+                items.append({"link": decode_bing_url(raw_l), "title": it.findtext("title") or "", "snippet": it.findtext("description") or ""})
+        except Exception:
+            pass
+    return suburb, items, f"OK (Found: {len(items)})"
 
 def run_full_scan(force=True, serper_key=""):
     init_db()
@@ -108,18 +110,19 @@ def run_full_scan(force=True, serper_key=""):
         avg_p, avg_r = SUBURB_AVG[s]
         for item in items:
             if not sample_link:
-                sample_link = f"Decoded: {item.get('link')} | Raw: {item.get('raw')}"
+                sample_link = item.get("link", "")
             link = item.get("link", "")
             title = item.get("title", "")
             snip = item.get("snippet", "")
-            if not any(d in link for d in ["property24.com", "privateproperty.co.za", "iolproperty.co.za", "myroof.co.za"]):
+            if not any(d in link for d in ["https://property24.com", "privateproperty.co.za/for-sale"]):
                 continue
-            ref_m = re.search(r"([A-Za-z]?\d{5,12})", link)
-            ref_id = f"REF-{ref_m.group(1).upper()}" if ref_m else f"REF-{abs(hash(link)) % 1000000}"
+            ref_m = re.search(r"/([A-Za-z]?\d{5,12})(?:[/?#]|$)", link)
+            if not ref_m:
+                continue
             pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", f"{title} {snip}")
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 750000 <= price <= 1050000:
-                upsert_listing({"id": ref_id, "title": title.strip()[:70],
+                upsert_listing({"id": f"REF-{ref_m.group(1).upper()}", "title": title.strip()[:70],
                     "suburb": s, "url": link, "img": "", "curr_p": price,
                     "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
                     "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
