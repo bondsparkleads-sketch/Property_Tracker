@@ -162,21 +162,21 @@ with t1:
     proof_url = SUBURB_PROOF.get(d["suburb"], "https://property24.com")
     equity_rand = d["mkt_v"] - d["curr_p"]
     discount_pct = round(100.0 - d["BMV %"], 1)
+    drop_txt = f"YES (-R {d['drop_amt']:,.0f})" if d["dropped"] else "None recorded"
 
     if d["img"]:
         st.image(d["img"], width=420, caption=f"{d['title']} | Ref: {d['id']}")
 
     st.subheader(f"Deal Report & Verifiable Proof: {d['title']} | Ref: {d['id']} ({d['suburb']})")
-    st.markdown(f"**1. Step-by-Step Below Market Value (BMV) Calculation**")
+    st.markdown("**1. Step-by-Step Below Market Value (BMV) Calculation**")
     st.markdown(f"* **Comparable Suburb Market Value (`M`):** R {d['mkt_v']:,.0f} | **Asking Price (`P`):** R {d['curr_p']:,.0f}")
     st.markdown(f"* **Step A — Instant Equity Discount:** `R {d['mkt_v']:,.0f} - R {d['curr_p']:,.0f}` = **R {equity_rand:,.0f}**")
     st.markdown(f"* **Step B — Price as % of Market Value:** `(R {d['curr_p']:,.0f} ÷ R {d['mkt_v']:,.0f}) × 100` = **{d['BMV %']}%** *(Rule: `< 75.0%`)*")
     st.markdown(f"* **Step C — Total Discount Below Market Value:** `100% - {d['BMV %']}%` = **{discount_pct}% Below Market Value**")
-    st.markdown(f"**2. Verifiable Proof & Source Links**")
+    st.markdown("**2. Verifiable Proof & Source Links**")
     st.markdown(f"* [Open Active Property Listing ({d['id']})]({d['url']}) | [Verify {d['suburb']} Suburb Comps & Trends]({proof_url}) | [City of Tshwane Valuation Roll](https://e-tshwane.co.za)")
-    st.markdown(f"**3. Deal Engineering & Cash-Flow Structure**")
-drop_txt = f"YES (-R {d['drop_amt']:,.0f})" if d["dropped"] else "None recorded"
-st.markdown(f"* **Price Drop:** {drop_txt} | **BRRRR Cash-Out ({ltv}% LTV on R {d['arv']:,.0f} ARV):** **R {d['Cash Out']:,.0f}**")
+    st.markdown("**3. Deal Engineering & Cash-Flow Structure**")
+    st.markdown(f"* **Price Drop:** {drop_txt} | **BRRRR Cash-Out ({ltv}% LTV on R {d['arv']:,.0f} ARV):** **R {d['Cash Out']:,.0f}**")
     st.markdown(f"* **0% Deposit:** Offer **R {d['Offer 0% Dep']:,.0f}** for +R{profit:,.0f}/mo | Rent needed at asking: **R {d['0% Req Rent']:,.0f}/mo** (Current CF: R {d['0% Cashflow']:,.0f}/mo)")
     st.markdown(f"* **10% Deposit:** Offer **R {d['Offer 10% Dep']:,.0f}** for +R{profit:,.0f}/mo | Rent needed at asking: **R {d['10% Req Rent']:,.0f}/mo** (Current CF: R {d['10% Cashflow']:,.0f}/mo)")
 # END
