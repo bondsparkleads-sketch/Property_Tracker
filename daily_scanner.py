@@ -1,7 +1,5 @@
-import json
 import re
 import sqlite3
-import urllib.parse
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -71,23 +69,26 @@ def _fetch_one(args):
     suburb, key = args
     clean_key = re.sub(r"[^a-zA-Z0-9]", "", key or "")
     q = f"{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 site:property24.com OR site:privateproperty.co.za"
+    serper_status = "No Key"
     if clean_key:
         try:
             r = requests.post("https://serper.dev",
                 headers={"X-API-KEY": clean_key, "Content-Type": "application/json"},
                 json={"q": q, "gl": "za", "num": 20}, timeout=8)
             if r.status_code == 200:
-                return suburb, r.json().get("organic", []), "OK (Serper)", str(r.json().get("organic", [])[:1])[:350]
-        except Exception:
-            pass
+                org = r.json().get("organic", [])
+                return suburb, org, "OK (Serper)", str(org[:1])[:350]
+            serper_status = f"Serper {r.status_code}"
+        except Exception as e:
+            serper_status = f"Serper Err: {str(e)[:20]}"
     try:
-        rss_url = f"https://bing.com{urllib.parse.quote(q)}&format=rss"
-        r = requests.get(rss_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
+        r = requests.get("https://bing.com", params={"q": q, "format": "rss"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
         root = ET.fromstring(r.text)
         items = [{"link": it.findtext("link") or "", "title": it.findtext("title") or "", "snippet": it.findtext("description") or ""} for it in root.findall(".//item")]
-        return suburb, items, ("OK (Bing RSS)" if items else "0 RSS items"), r.text[:350]
+        return suburb, items, f"{serper_status} | Bing: {len(items)}", r.text[:350]
     except Exception as e:
-        return suburb, [], str(e)[:35], ""
+        return suburb, [], f"{serper_status} | Bing Err: {str(e)[:25]}", ""
 
 def run_full_scan(force=True, serper_key=""):
     init_db()
