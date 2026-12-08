@@ -1,9 +1,5 @@
-import base64
-import html
 import re
 import sqlite3
-import urllib.parse
-import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import requests
@@ -68,34 +64,27 @@ def get_last_scan():
     conn.close()
     return row[0] if row else "Never"
 
-def decode_bing_url(url):
-    url = urllib.parse.unquote(html.unescape(url or ""))
-    m = re.search(r"[?&]u=a1([A-Za-z0-9_-]+)", url)
-    if m:
-        b64 = m.group(1) + "=" * ((4 - len(m.group(1)) % 4) % 4)
-        try:
-            return base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
-        except Exception:
-            pass
-    dm = re.search(r"(https?://(?:www\.)?(?:property24\.com|privateproperty\.co\.za)[^\s\"'<>]+)", url)
-    return dm.group(1) if dm else url
-
 def _fetch_one(args):
     suburb, _ = args
+    slug = suburb.lower().replace(" ", "-")
     items = []
-    for site in ["https://property24.com", "privateproperty.co.za/for-sale"]:
-        q = f'site:{site} "{suburb}" "R 8" OR "R 9"'
+    hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    for url in [f"https://myroof.co.za{slug}", f"https://iolproperty.co.za{slug}"]:
         try:
-            r = requests.get("https://bing.com",
-                params={"q": q, "format": "rss", "cc": "ZA", "setlang": "en-ZA"},
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
-            root = ET.fromstring(r.text)
-            for it in root.findall(".//item"):
-                raw_l = (it.findtext("link") or "") + " " + (it.findtext("guid") or "")
-                items.append({"link": decode_bing_url(raw_l), "title": it.findtext("title") or "", "snippet": it.findtext("description") or ""})
+            r = requests.get(url, headers=hdrs, timeout=8)
+            if r.status_code == 200:
+                for m in re.finditer(r'href=["\'](/[^"\']*(?:for-sale|property)[^"\']*\d{4,10}[^"\']*)["\']', r.text, re.I):
+                    path = m.group(1)
+                    full_url = ("https://myroof.co.za" if "myroof" in url else "https://iolproperty.co.za") + path
+                    chunk = r.text[max(0, m.start()-300):m.end()+600]
+                    pm = re.search(r"R\s?([789]\d{2}[\s,]?\d{3}|1[\s,]?0\d{2}[\s,]?\d{3})", chunk)
+                    im = re.search(r'src=["\'](https?://[^"\']+\.(?:jpg|jpeg|png|webp))["\']', chunk, re.I)
+                    if pm:
+                        items.append({"link": full_url, "title": f"{suburb} Property ({path.split('/')[-1]})",
+                                      "price": float(re.sub(r"[\s,]", "", pm.group(1))), "img": im.group(1) if im else ""})
         except Exception:
             pass
-    return suburb, items, f"OK (Found: {len(items)})"
+    return suburb, items, f"OK (Direct: {len(items)})"
 
 def run_full_scan(force=True, serper_key=""):
     init_db()
@@ -104,45 +93,39 @@ def run_full_scan(force=True, serper_key=""):
         results = list(ex.map(_fetch_one, [(s, serper_key) for s in SUBURBS]))
     count = 0
     status_msg = "OK"
-    sample_link = ""
     for s, items, st_code in results:
         status_msg = st_code
         avg_p, avg_r = SUBURB_AVG[s]
+        seen = set()
         for item in items:
-            if not sample_link:
-                sample_link = item.get("link", "")
-            link = item.get("link", "")
-            title = item.get("title", "")
-            snip = item.get("snippet", "")
-            if not any(d in link for d in ["https://property24.com", "privateproperty.co.za/for-sale"]):
+            link = item["link"]
+            if link in seen:
                 continue
-            ref_m = re.search(r"/([A-Za-z]?\d{5,12})(?:[/?#]|$)", link)
-            if not ref_m:
-                continue
-            pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", f"{title} {snip}")
-            price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
+            seen.add(link)
+            price = item["price"]
             if 750000 <= price <= 1050000:
-                upsert_listing({"id": f"REF-{ref_m.group(1).upper()}", "title": title.strip()[:70],
-                    "suburb": s, "url": link, "img": "", "curr_p": price,
-                    "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
-                    "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
+                ref_m = re.search(r"(\d{4,10})", link)
+                ref_id = f"REF-{ref_m.group(1)}" if ref_m else f"REF-{abs(hash(link)) % 1000000}"
+                upsert_listing({"id": ref_id, "title": item["title"][:70], "suburb": s, "url": link,
+                    "img": item.get("img", ""), "curr_p": price, "mkt_v": avg_p, "rent": avg_r,
+                    "rates": 680.0, "levies": 1350.0, "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
                 count += 1
     stamp = f"{now_str} ({status_msg})"
     conn = sqlite3.connect(DB)
     conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_scan', ?)", (stamp,))
     conn.commit()
     conn.close()
-    generate_daily_report(stamp, sample_link)
+    generate_daily_report(stamp)
     return count, stamp
 
-def generate_daily_report(stamp=None, sample_link=""):
+def generate_daily_report(stamp=None):
     stamp = stamp or datetime.now().strftime("%Y-%m-%d %H:%M")
     conn = sqlite3.connect(DB)
     rows = conn.execute("SELECT id, title, suburb, curr_p, mkt_v, rent, dropped, drop_amt, url, img FROM props").fetchall()
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
     if not rows:
-        lines.append(f"- No listings saved yet. Sample URL captured: `{sample_link}`")
+        lines.append("- No listings saved yet. Click **Force Search Now** in the sidebar.")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         pct_of_mv = (cp / mv) * 100 if mv else 100
         discount_pct = 100.0 - pct_of_mv
