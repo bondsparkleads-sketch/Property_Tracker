@@ -31,6 +31,8 @@ PORTAL_LINKS = {
     "Valhalla": ("https://property24.com", "https://privateproperty.co.za"),
 }
 
+EXACT_PROP_RE = re.compile(r"(?:property24\.com/for-sale/.+/(\d{8,10})|privateproperty\.co\.za/for-sale/.+/(T\d{6,9}))(?:[/?#]|$)", re.I)
+
 def init_db():
     conn = sqlite3.connect(DB)
     conn.execute("""CREATE TABLE IF NOT EXISTS props (
@@ -75,25 +77,25 @@ def get_last_scan():
 
 def _fetch_tavily(args):
     suburb, api_key = args
-    q = f"{suburb} Pretoria property for sale R800 000 OR R850 000 OR R900 000 OR R950 000"
+    q = f'"{suburb}" "for sale" ("R 8" OR "R 9" OR "R8" OR "R9")'
     try:
         r = requests.post("https://tavily.com", json={
-            "api_key": api_key, "query": q, "search_depth": "basic", "max_results": 10,
+            "api_key": api_key, "query": q, "search_depth": "advanced", "max_results": 15,
             "include_images": True, "include_domains": ["property24.com", "privateproperty.co.za"]
-        }, timeout=12)
+        }, timeout=15)
         if r.status_code != 200:
-            return suburb, [], [], f"Tavily HTTP {r.status_code}"
+            return suburb, [], [], f"HTTP {r.status_code}"
         data = r.json()
         return suburb, data.get("results", []), data.get("images", []), "OK"
     except Exception as e:
-        return suburb, [], [], str(e)[:30]
+        return suburb, [], [], f"Err: {str(e)[:25]}"
 
 def run_full_scan(force=True, api_key=""):
     init_db()
     clean_key = (api_key or "").strip()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-    if not clean_key:
-        return 0, f"{now_str} (Add Tavily Key or Paste Listing in Tab 3)"
+    if not clean_key.startswith("tvly-"):
+        return 0, f"{now_str} (Need 'tvly-' key from https://tavily.com)"
     with ThreadPoolExecutor(max_workers=6) as ex:
         results = list(ex.map(_fetch_tavily, [(s, clean_key) for s in SUBURBS]))
     count = 0
@@ -105,18 +107,17 @@ def run_full_scan(force=True, api_key=""):
         avg_p, avg_r = SUBURB_AVG[s]
         for idx, item in enumerate(items):
             link = item.get("url", "")
+            m_exact = EXACT_PROP_RE.search(link)
+            if not m_exact:
+                continue
+            ref_code = (m_exact.group(1) or m_exact.group(2)).upper()
             title = item.get("title", "")
             snip = item.get("content", "")
-            if "/for-sale/" not in link:
-                continue
-            ref_m = re.search(r"/([A-Za-z]?\d{5,12})(?:[/?#]|$)", link)
-            if not ref_m:
-                continue
             pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", f"{title} {snip}")
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 750000 <= price <= 1050000:
                 img = imgs[idx] if idx < len(imgs) else ""
-                upsert_listing({"id": f"REF-{ref_m.group(1).upper()}", "title": title.strip()[:70],
+                upsert_listing({"id": f"REF-{ref_code}", "title": title.strip()[:70],
                     "suburb": s, "url": link, "img": img, "curr_p": price,
                     "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
                     "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
@@ -138,11 +139,11 @@ def parse_pasted_listing(raw_text, url_input=""):
     rates = float(re.sub(r"[\s,]", "", rm.group(1))) if rm else 650.0
     lm = re.search(r"Lev(?:y|ies)[^\d]{0,15}R?\s?(\d[\d\s,]{1,6})", raw_text, re.I)
     levies = float(re.sub(r"[\s,]", "", lm.group(1))) if lm else 1300.0
-    ref_m = re.search(r"([A-Za-z]?\d{6,12})", raw_text + " " + url_input)
-    ref_id = f"REF-{ref_m.group(1).upper()}" if ref_m else f"PTA-{abs(hash(raw_text[:60])) % 100000}"
+    m_exact = EXACT_PROP_RE.search(url_input)
+    ref_code = (m_exact.group(1) or m_exact.group(2)).upper() if m_exact else f"PTA-{abs(hash(raw_text[:60])) % 100000}"
     lines = [ln.strip() for ln in raw_text.splitlines() if 10 < len(ln.strip()) < 80]
-    return {"id": ref_id, "title": lines[0] if lines else f"{sub} Property", "suburb": sub,
-            "url": url_input or PORTAL_LINKS[sub][0], "img": "", "curr_p": price,
+    return {"id": f"REF-{ref_code}", "title": lines[0] if lines else f"{sub} Property", "suburb": sub,
+            "url": url_input.strip(), "img": "", "curr_p": price,
             "mkt_v": avg_p, "rent": avg_r, "rates": rates, "levies": levies,
             "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15}
 
@@ -152,6 +153,8 @@ def generate_daily_report(stamp=None):
     rows = conn.execute("SELECT id, title, suburb, curr_p, mkt_v, rent, dropped, drop_amt, url, img FROM props").fetchall()
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
+    if not rows:
+        lines.append("- No exact individual property listings saved yet. Sign up free at [https://tavily.com](https://tavily.com) for a `tvly-...` key and click **Force Search Now**.\n")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         pct_of_mv = (cp / mv) * 100 if mv else 100
         discount_pct = 100.0 - pct_of_mv
@@ -161,10 +164,7 @@ def generate_daily_report(stamp=None):
         if img:
             lines.append(f"![Photo]({img})")
         lines.append(f"* **BMV Proof Calculation:** `(R{cp:,.0f} Asking ÷ R{mv:,.0f} Market Value) × 100 = {pct_of_mv:.1f}%` (**{discount_pct:.1f}% Below Market Value** | Equity Gain: **R{mv - cp:,.0f}**)")
-        lines.append(f"* **Verifiable Proof Links:** [Active Property Listing]({url}) | [Verify {sub} Suburb Comps & Trends]({proof_url})\n")
-    lines.append("#### Live Suburb Search Portals (Pre-Filtered R800k – R1,000,000)")
-    for s, (p24, pp) in PORTAL_LINKS.items():
-        lines.append(f"- **{s}:** [Property24 (R800k–R1m)]({p24}) | [Private Property (R800k–R1m)]({pp})")
+        lines.append(f"* **Verifiable Proof Links:** [Open Exact Property Page]({url}) | [Verify {sub} Suburb Comps & Trends]({proof_url})\n")
     with open("daily_report.md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 # END
