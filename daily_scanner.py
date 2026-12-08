@@ -65,7 +65,7 @@ def fetch_serper(suburb, serper_key):
     try:
         payload = json.dumps({"q": q, "gl": "za", "num": 15}).encode("utf-8")
         req = urllib.request.Request("https://serper.dev", data=payload,
-            headers={"X-API-KEY": serper_key, "Content-Type": "application/json"})
+            headers={"X-API-KEY": serper_key, "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
         res = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
         return res.get("organic", []), "OK"
     except Exception as e:
