@@ -2,11 +2,10 @@ import os
 import sqlite3
 import streamlit as st
 import pandas as pd
-from daily_scanner import init_db, upsert_listing, run_full_scan, generate_daily_report, SUBURBS, DB
+from daily_scanner import init_db, upsert_listing, parse_pasted_listing, generate_daily_report, SUBURBS, PORTAL_LINKS, DB
 
 st.set_page_config(page_title="Pretoria Live Property Engine", layout="wide")
 init_db()
-ran_now, last_scan = run_full_scan(force=False)
 
 def bond(p, r, y=20):
     if p <= 0:
@@ -22,12 +21,9 @@ def max_loan(pmt, r, y=20):
     n = y * 12
     return pmt * ((1 + m) ** n - 1) / (m * (1 + m) ** n)
 
-st.sidebar.header("Live Daily Scanner")
-st.sidebar.caption(f"Last Live Scan: **{last_scan}**")
-if st.sidebar.button("Force Live Search Now"):
-    with st.spinner("Searching live Pretoria listings & photos..."):
-        _, last_scan = run_full_scan(force=True)
-    st.sidebar.success(f"Updated at {last_scan}!")
+st.sidebar.header("Live Portal Search (R800k–R1m)")
+for s, (p24, pp) in PORTAL_LINKS.items():
+    st.sidebar.markdown(f"**{s}:** [P24]({p24}) | [PrivateProp]({pp})")
 
 st.sidebar.header("Parameters")
 rate = st.sidebar.number_input("Bond Rate (%)", 7.0, 16.0, 11.25, 0.25)
@@ -40,26 +36,28 @@ subs = st.sidebar.multiselect("Suburbs", SUBURBS, default=SUBURBS)
 prange = st.sidebar.slider("Price Range (R)", 500000, 1500000, (800000, 1000000), 25000)
 
 st.title("Pretoria Live BMV Property & BRRRR Engine")
-t1, t2, t3 = st.tabs(["Live Deal Pipeline", "Daily Search Report & Photos", "Add / Backup CSV"])
+t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Live Links", "Smart Import & Backup"])
 
 with t2:
-    if not os.path.exists("daily_report.md"):
-        generate_daily_report()
+    generate_daily_report()
     with open("daily_report.md", "r", encoding="utf-8") as f:
         st.markdown(f.read())
-    st.download_button("Download Daily Report (.md)", open("daily_report.md", "rb"), file_name="pretoria_live_report.md")
+    st.download_button("Download Report (.md)", open("daily_report.md", "rb"), file_name="pretoria_deal_report.md")
 
 with t3:
-    st.subheader("Restore / Upload CSV Backup")
-    up_csv = st.file_uploader("Upload saved CSV backup", type="csv")
-    if up_csv is not None:
-        cdf = pd.read_csv(up_csv)
-        for _, r in cdf.iterrows():
-            upsert_listing(r.to_dict())
-        generate_daily_report()
-        st.success(f"Restored {len(cdf)} listings!")
+    st.subheader("1-Paste Live Listing Extractor")
+    st.caption("Open any listing from the sidebar links -> Press Ctrl+A then Ctrl+C on the listing page -> Paste below:")
+    paste_url = st.text_input("Listing URL (from browser address bar)")
+    paste_txt = st.text_area("Paste Full Listing Page Text Here", height=130)
+    if st.button("Auto-Extract & Save Listing"):
+        if paste_txt.strip():
+            parsed = parse_pasted_listing(paste_txt, paste_url.strip())
+            upsert_listing(parsed)
+            generate_daily_report()
+            st.success(f"Extracted Ref `{parsed['id']}` in {parsed['suburb']} at R{parsed['curr_p']:,.0f} (Rates: R{parsed['rates']:,.0f}, Levies: R{parsed['levies']:,.0f})!")
 
-    st.subheader("Manually Log or Update Live Listing")
+    st.divider()
+    st.subheader("Manual Edit / Override Listing")
     with st.form("f1"):
         c1, c2, c3 = st.columns(3)
         lid = c1.text_input("Listing Reference ID (e.g. P24-1149283)")
@@ -67,8 +65,8 @@ with t3:
         sub = c3.selectbox("Suburb", SUBURBS)
         c4, c5, c6 = st.columns(3)
         cp = c4.number_input("Asking Price (R)", 100000, 5000000, 850000, 10000)
-        mv = c5.number_input("Market Value (R)", 100000, 5000000, 1180000, 10000)
-        rent = c6.number_input("Monthly Rent (R)", 1000, 100000, 10500, 250)
+        mv = c5.number_input("Comparable Market Value (R)", 100000, 5000000, 1180000, 10000)
+        rent = c6.number_input("Expected Monthly Rent (R)", 1000, 100000, 10500, 250)
         c7, c8, c9 = st.columns(3)
         rates = c7.number_input("Rates (R/mo)", 0, 10000, 650, 50)
         levies = c8.number_input("Levies (R/mo)", 0, 10000, 1300, 50)
@@ -77,8 +75,8 @@ with t3:
         reno = b1.number_input("Reno Cost (R)", 0, 2000000, 60000, 5000)
         arv = b2.number_input("After-Repair Value (R)", 0, 5000000, 1280000, 10000)
         arv_r = b3.number_input("Post-Reno Rent (R)", 0, 100000, 12200, 250)
-        img_url = st.text_input("Photo URL (optional)", "")
-        if st.form_submit_button("Save Listing"):
+        img_url = st.text_input("Photo Image URL (right-click photo -> Copy image address)", "")
+        if st.form_submit_button("Save / Update"):
             if lid:
                 upsert_listing({"id": lid.strip(), "title": title, "suburb": sub, "url": url, "img": img_url,
                                 "curr_p": cp, "mkt_v": mv, "rent": rent, "rates": rates, "levies": levies,
@@ -86,15 +84,23 @@ with t3:
                 generate_daily_report()
                 st.success("Saved!")
 
+    st.divider()
+    up_csv = st.file_uploader("Restore CSV Backup", type="csv")
+    if up_csv is not None:
+        cdf = pd.read_csv(up_csv)
+        for _, r in cdf.iterrows():
+            upsert_listing(r.to_dict())
+        st.success(f"Restored {len(cdf)} listings!")
+
 with t1:
     conn = sqlite3.connect(DB)
     df = pd.read_sql_query("SELECT * FROM props", conn)
     conn.close()
     if df.empty:
-        st.info("No live listings in database yet. Click **'Force Live Search Now'** in the left sidebar to fetch live deals.")
+        st.info("Click any suburb link in the left sidebar (P24 / PrivateProp) to open live listings, then paste them into Tab 3.")
         st.stop()
 
-    st.download_button("Download Full Database Backup (CSV)", df.to_csv(index=False).encode("utf-8"), "pretoria_live_backup.csv", "text/csv")
+    st.download_button("Download CSV Backup", df.to_csv(index=False).encode("utf-8"), "pretoria_live_backup.csv", "text/csv")
 
     df["BMV %"] = (df["curr_p"] / df["mkt_v"] * 100).round(1)
     df["Rent/Price %"] = (df["rent"] / df["curr_p"] * 100).round(2)
@@ -118,21 +124,21 @@ with t1:
                   (fdf["rent"] >= 10000) & (fdf["Gross Yield %"] > 12) &
                   (fdf["Net Yield %"] >= 10) & (fdf["Rent/Price %"] >= 1.0)]
 
-    st.subheader(f"Qualifying Live Deals: {len(fdf)} (Total Scanned in DB: {len(df)})")
+    st.subheader(f"Qualifying Live Deals: {len(fdf)} (Total Tracked: {len(df)})")
     if fdf.empty:
-        st.warning("No scanned listings meet ALL strict rules simultaneously. Uncheck 'Strict Rules' in sidebar to view all live listings and target offer prices.")
+        st.warning("No tracked listings meet ALL strict rules yet. Uncheck 'Strict Rules' in sidebar to view all tracked properties and target offer prices.")
         st.stop()
 
     st.dataframe(fdf[["img", "id", "suburb", "title", "curr_p", "BMV %", "dropped", "drop_amt", "rent",
                       "Rent/Price %", "Gross Yield %", "Net Yield %", "0% Cashflow", "10% Cashflow", "Offer 0% Dep", "Cash Out", "url"]],
                  column_config={"img": st.column_config.ImageColumn("Photo"), "url": st.column_config.LinkColumn("Live Link")}, use_container_width=True)
 
-    sel = st.selectbox("Select Property Reference for Deal Report:", fdf["id"].tolist())
+    sel = st.selectbox("Select Reference ID for Deal Report:", fdf["id"].tolist())
     d = fdf[fdf["id"] == sel].iloc[0]
     if d["img"]:
-        st.image(d["img"], width=420, caption=f"{d['title']} ({d['id']})")
+        st.image(d["img"], width=420, caption=f"{d['title']} | Ref: {d['id']}")
     st.markdown(f"""
-### Deal Report: {d['title']} | Ref: `{d['id']}` ({d['suburb']}) — [Open Live Listing]({d['url']})
+### Deal Report: {d['title']} | Ref: `{d['id']}` ({d['suburb']}) — [Open Listing]({d['url']})
 * **Price Drop:** {"YES (-R " + f"{d['drop_amt']:,.0f})" if d['dropped'] else "None recorded"}
 * **Target Offer for +R{profit:,.0f}/mo (0% Deposit):** **R {d['Offer 0% Dep']:,.0f}**
 * **Target Offer for +R{profit:,.0f}/mo (10% Deposit):** **R {d['Offer 10% Dep']:,.0f}**
