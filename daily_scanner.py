@@ -65,7 +65,7 @@ def fetch_serper(suburb, serper_key):
     try:
         payload = json.dumps({"q": q, "gl": "za", "num": 15}).encode("utf-8")
         req = urllib.request.Request("https://serper.dev", data=payload,
-            headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"})
+            headers={"X-API-KEY": serper_key, "Content-Type": "application/json"})
         res = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
         return res.get("organic", []), "OK"
     except Exception as e:
@@ -76,7 +76,7 @@ def run_full_scan(force=False, serper_key=""):
     conn = sqlite3.connect(DB)
     row = conn.execute("SELECT v FROM meta WHERE k='last_scan'").fetchone()
     now = datetime.now()
-    if not force and row and (now - datetime.strptime(row[0], "%Y-%m-%d %H:%M") < timedelta(hours=24)):
+    if not force and row and (now - datetime.strptime(row[0][:16], "%Y-%m-%d %H:%M") < timedelta(hours=24)):
         conn.close()
         return 0, row[0]
     count = 0
