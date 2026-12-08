@@ -166,24 +166,16 @@ with t1:
     if d["img"]:
         st.image(d["img"], width=420, caption=f"{d['title']} | Ref: {d['id']}")
 
-    st.markdown(f"""
-### Deal Report & Verifiable Proof: {d['title']} | Ref: `{d['id']}` ({d['suburb']})
-
-#### 1. Step-by-Step Below Market Value (BMV) Calculation
-* **Comparable Suburb Market Value (`M`):** **R {d['mkt_v']:,.0f}**
-* **Current Asking Price (`P`):** **R {d['curr_p']:,.0f}**
-* **Step A — Instant Equity / Discount in Rands:** `R {d['mkt_v']:,.0f} - R {d['curr_p']:,.0f}` = **R {equity_rand:,.0f}**
-* **Step B — Price as % of Market Value:** `(R {d['curr_p']:,.0f} ÷ R {d['mkt_v']:,.0f}) × 100` = **{d['BMV %']}%** *(Target: `< 75.0%`)*
-* **Step C — Total Discount Below Market Value:** `100% - {d['BMV %']}%` = **{discount_pct}% Below Market Value**
-
-#### 2. Verifiable Proof & Source Links
-* **Live Property Listing (Verify Asking Price, Photos & Agent):** [Open {d['id']} Listing]({d['url']})
-* **Suburb Comparable Market Values & Recent Sales ({d['suburb']}):** [Open Property24 {d['suburb']} Trends & Sold Comps]({proof_url})
-* **Municipal Valuation Roll (Verify Official Tshwane Rates & Valuation):** [City of Tshwane e-Tshwane Portal](https://e-tshwane.co.za)
-
-#### 3. Deal Engineering & Cash-Flow Structure
-* **Price Drop Status:** {"YES (-R " + f"{d['drop_amt']:,.0f})" if d['dropped'] else "None recorded"}
-* **Target Offer for +R{profit:,.0f}/mo (0% Deposit):** **R {d['Offer 0% Dep']:,.0f}**
-* **Target Offer for +R{profit:,.0f}/mo (10% Deposit):** **R {d['Offer 10% Dep']:,.0f}**
-* **Rent Needed at Asking Price (0% Dep):** **R {d['0% Req Rent']:,.0f}/mo** (Current Cashflow: R {d['0% Cashflow']:,.0f}/mo)
-* **Rent Needed at Asking Price (10% Dep):** **R {d['10% Req Rent']:,.0f}/mo** (Current Cashflow: R {d['10% Cashflow']:,.0f}/mo)
+    st.subheader(f"Deal Report & Verifiable Proof: {d['title']} | Ref: {d['id']} ({d['suburb']})")
+    st.markdown(f"**1. Step-by-Step Below Market Value (BMV) Calculation**")
+    st.markdown(f"* **Comparable Suburb Market Value (`M`):** R {d['mkt_v']:,.0f} | **Asking Price (`P`):** R {d['curr_p']:,.0f}")
+    st.markdown(f"* **Step A — Instant Equity Discount:** `R {d['mkt_v']:,.0f} - R {d['curr_p']:,.0f}` = **R {equity_rand:,.0f}**")
+    st.markdown(f"* **Step B — Price as % of Market Value:** `(R {d['curr_p']:,.0f} ÷ R {d['mkt_v']:,.0f}) × 100` = **{d['BMV %']}%** *(Rule: `< 75.0%`)*")
+    st.markdown(f"* **Step C — Total Discount Below Market Value:** `100% - {d['BMV %']}%` = **{discount_pct}% Below Market Value**")
+    st.markdown(f"**2. Verifiable Proof & Source Links**")
+    st.markdown(f"* [Open Active Property Listing ({d['id']})]({d['url']}) | [Verify {d['suburb']} Suburb Comps & Trends]({proof_url}) | [City of Tshwane Valuation Roll](https://e-tshwane.co.za)")
+    st.markdown(f"**3. Deal Engineering & Cash-Flow Structure**")
+    st.markdown(f"* **Price Drop:** {'YES (-R ' + f'{d[\"drop_amt\"]:,.0f})' if d['dropped'] else 'None recorded'} | **BRRRR Cash-Out ({ltv}% LTV on R {d['arv']:,.0f} ARV):** **R {d['Cash Out']:,.0f}**")
+    st.markdown(f"* **0% Deposit:** Offer **R {d['Offer 0% Dep']:,.0f}** for +R{profit:,.0f}/mo | Rent needed at asking: **R {d['0% Req Rent']:,.0f}/mo** (Current CF: R {d['0% Cashflow']:,.0f}/mo)")
+    st.markdown(f"* **10% Deposit:** Offer **R {d['Offer 10% Dep']:,.0f}** for +R{profit:,.0f}/mo | Rent needed at asking: **R {d['10% Req Rent']:,.0f}/mo** (Current CF: R {d['10% Cashflow']:,.0f}/mo)")
+# END
