@@ -2,10 +2,11 @@ import os
 import sqlite3
 import streamlit as st
 import pandas as pd
-from daily_scanner import init_db, upsert_listing, parse_pasted_listing, generate_daily_report, SUBURBS, PORTAL_LINKS, DB
+from daily_scanner import init_db, upsert_listing, run_full_scan, parse_pasted_listing, generate_daily_report, SUBURBS, DB
 
 st.set_page_config(page_title="Pretoria Live Property Engine", layout="wide")
 init_db()
+_, last_scan = run_full_scan(force=False)
 
 def bond(p, r, y=20):
     if p <= 0:
@@ -21,9 +22,12 @@ def max_loan(pmt, r, y=20):
     n = y * 12
     return pmt * ((1 + m) ** n - 1) / (m * (1 + m) ** n)
 
-st.sidebar.header("Live Portal Search (R800k–R1m)")
-for s, (p24, pp) in PORTAL_LINKS.items():
-    st.sidebar.markdown(f"**{s}:** [P24]({p24}) | [PrivateProp]({pp})")
+st.sidebar.header("Live Property Scanner")
+st.sidebar.caption(f"Last Daily Scan: **{last_scan}**")
+if st.sidebar.button("Force Search Now"):
+    with st.spinner("Searching individual Pretoria properties..."):
+        found, last_scan = run_full_scan(force=True)
+    st.sidebar.success(f"Scan done ({last_scan})! Found {found} property links.")
 
 st.sidebar.header("Parameters")
 rate = st.sidebar.number_input("Bond Rate (%)", 7.0, 16.0, 11.25, 0.25)
@@ -36,30 +40,31 @@ subs = st.sidebar.multiselect("Suburbs", SUBURBS, default=SUBURBS)
 prange = st.sidebar.slider("Price Range (R)", 500000, 1500000, (800000, 1000000), 25000)
 
 st.title("Pretoria Live BMV Property & BRRRR Engine")
-t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Live Links", "Smart Import & Manage"])
+t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Photos", "Smart Import & Manage"])
 
 with t2:
-    generate_daily_report()
+    if not os.path.exists("daily_report.md"):
+        generate_daily_report()
     with open("daily_report.md", "r", encoding="utf-8") as f:
         st.markdown(f.read())
     st.download_button("Download Report (.md)", open("daily_report.md", "rb"), file_name="pretoria_deal_report.md")
 
 with t3:
     st.subheader("1-Paste Live Listing Extractor")
-    paste_url = st.text_input("Listing URL (from browser address bar)")
-    paste_txt = st.text_area("Paste Full Listing Page Text Here (Ctrl+A, Ctrl+C)", height=110)
+    paste_url = st.text_input("Direct Property URL")
+    paste_txt = st.text_area("Paste Listing Page Text (Ctrl+A, Ctrl+C)", height=100)
     if st.button("Auto-Extract & Save Listing"):
         if paste_txt.strip():
             parsed = parse_pasted_listing(paste_txt, paste_url.strip())
             upsert_listing(parsed)
             generate_daily_report()
-            st.success(f"Extracted Ref `{parsed['id']}` in {parsed['suburb']} at R{parsed['curr_p']:,.0f}!")
+            st.success(f"Saved Ref `{parsed['id']}` ({parsed['suburb']}) at R{parsed['curr_p']:,.0f}!")
 
     st.divider()
     st.subheader("Manual Edit / Override Listing")
     with st.form("f1"):
         c1, c2, c3 = st.columns(3)
-        lid = c1.text_input("Listing Reference ID (e.g. P24-1149283)")
+        lid = c1.text_input("Reference ID (e.g. REF-1149283)")
         title = c2.text_input("Property Title")
         sub = c3.selectbox("Suburb", SUBURBS)
         c4, c5, c6 = st.columns(3)
@@ -69,7 +74,7 @@ with t3:
         c7, c8, c9 = st.columns(3)
         rates = c7.number_input("Rates (R/mo)", 0, 10000, 650, 50)
         levies = c8.number_input("Levies (R/mo)", 0, 10000, 1300, 50)
-        url = c9.text_input("Listing URL", "https://")
+        url = c9.text_input("Direct Property URL", "https://")
         b1, b2, b3 = st.columns(3)
         reno = b1.number_input("Reno Cost (R)", 0, 2000000, 60000, 5000)
         arv = b2.number_input("After-Repair Value (R)", 0, 5000000, 1280000, 10000)
@@ -84,11 +89,10 @@ with t3:
                 st.success("Saved!")
 
     st.divider()
-    st.subheader("Delete Sold / Rejected Listing or Restore Backup")
     conn = sqlite3.connect(DB)
     existing_ids = [r[0] for r in conn.execute("SELECT id FROM props").fetchall()]
     if existing_ids:
-        del_id = st.selectbox("Select Reference ID to Delete:", existing_ids)
+        del_id = st.selectbox("Delete Sold / Rejected Listing:", existing_ids)
         if st.button("Delete Selected Listing"):
             conn.execute("DELETE FROM props WHERE id=?", (del_id,))
             conn.commit()
@@ -108,7 +112,7 @@ with t1:
     df = pd.read_sql_query("SELECT * FROM props", conn)
     conn.close()
     if df.empty:
-        st.info("Click any suburb link in the left sidebar (P24 / PrivateProp) to open live listings, then paste them into Tab 3.")
+        st.info("Click **'Force Search Now'** in the left sidebar to find individual Pretoria properties for sale.")
         st.stop()
 
     st.download_button("Download CSV Backup", df.to_csv(index=False).encode("utf-8"), "pretoria_live_backup.csv", "text/csv")
@@ -135,21 +139,21 @@ with t1:
                   (fdf["rent"] >= 10000) & (fdf["Gross Yield %"] > 12) &
                   (fdf["Net Yield %"] >= 10) & (fdf["Rent/Price %"] >= 1.0)]
 
-    st.subheader(f"Qualifying Live Deals: {len(fdf)} (Total Tracked: {len(df)})")
+    st.subheader(f"Qualifying Live Deals: {len(fdf)} (Total Found: {len(df)})")
     if fdf.empty:
-        st.warning("No tracked listings meet ALL strict rules yet. Uncheck 'Strict Rules' in sidebar to view all tracked properties and target offer prices.")
+        st.warning("No found properties meet ALL strict rules simultaneously. Uncheck 'Strict Rules' in sidebar to view all found properties and engineered offers.")
         st.stop()
 
     st.dataframe(fdf[["img", "id", "suburb", "title", "curr_p", "BMV %", "dropped", "drop_amt", "rent",
                       "Rent/Price %", "Gross Yield %", "Net Yield %", "0% Cashflow", "10% Cashflow", "Offer 0% Dep", "Cash Out", "url"]],
-                 column_config={"img": st.column_config.ImageColumn("Photo"), "url": st.column_config.LinkColumn("Live Link")}, use_container_width=True)
+                 column_config={"img": st.column_config.ImageColumn("Photo"), "url": st.column_config.LinkColumn("Property Link")}, use_container_width=True)
 
-    sel = st.selectbox("Select Reference ID for Deal Report:", fdf["id"].tolist())
+    sel = st.selectbox("Select Property Reference for Deal Report:", fdf["id"].tolist())
     d = fdf[fdf["id"] == sel].iloc[0]
     if d["img"]:
         st.image(d["img"], width=420, caption=f"{d['title']} | Ref: {d['id']}")
     st.markdown(f"""
-### Deal Report: {d['title']} | Ref: `{d['id']}` ({d['suburb']}) — [Open Listing]({d['url']})
+### Deal Report: {d['title']} | Ref: `{d['id']}` ({d['suburb']}) — [Open Property Page]({d['url']})
 * **Price Drop:** {"YES (-R " + f"{d['drop_amt']:,.0f})" if d['dropped'] else "None recorded"}
 * **Target Offer for +R{profit:,.0f}/mo (0% Deposit):** **R {d['Offer 0% Dep']:,.0f}**
 * **Target Offer for +R{profit:,.0f}/mo (10% Deposit):** **R {d['Offer 10% Dep']:,.0f}**
