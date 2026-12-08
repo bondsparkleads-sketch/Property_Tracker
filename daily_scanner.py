@@ -57,31 +57,18 @@ def upsert_listing(d):
     conn.commit()
     conn.close()
 
-def check_page_and_photo(url):
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        resp = urllib.request.urlopen(req, timeout=7)
-        html = resp.read().decode("utf-8", errors="ignore")
-        dead = ["no longer available", "listing has expired", "property has been sold", "page not found"]
-        if any(p in html.lower() for p in dead):
-            return False, ""
-        m = re.search(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html, re.I)
-        return True, (m.group(1) if m else "")
-    except Exception:
-        return True, ""
-
 def fetch_serper(suburb, serper_key):
-    if not serper_key.strip():
-        return []
-    q = f'"{suburb}" "for sale" (site:https://property24.com OR site:privateproperty.co.za/for-sale)'
+    if not serper_key or not serper_key.strip():
+        return [], "No Serper API Key provided"
+    q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 (site:property24.com OR site:privateproperty.co.za)'
     try:
-        payload = json.dumps({"q": q, "gl": "za", "tbs": "qdr:m", "num": 20}).encode("utf-8")
+        payload = json.dumps({"q": q, "gl": "za", "num": 15}).encode("utf-8")
         req = urllib.request.Request("https://serper.dev", data=payload,
             headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"})
         res = json.loads(urllib.request.urlopen(req, timeout=15).read().decode("utf-8"))
-        return res.get("organic", [])
-    except Exception:
-        return []
+        return res.get("organic", []), "OK"
+    except Exception as e:
+        return [], f"API Error: {str(e)}"
 
 def run_full_scan(force=False, serper_key=""):
     init_db()
@@ -92,27 +79,32 @@ def run_full_scan(force=False, serper_key=""):
         conn.close()
         return 0, row[0]
     count = 0
+    last_err = "OK"
     for s in SUBURBS:
         avg_p, avg_r = SUBURB_AVG[s]
-        for item in fetch_serper(s, serper_key):
+        items, status = fetch_serper(s, serper_key)
+        if status != "OK":
+            last_err = status
+            break
+        for item in items:
             link = item.get("link", "")
             title = item.get("title", "")
             snip = item.get("snippet", "")
-            ref_m = re.search(r"/([A-Z]?\d{6,10})(?:[/?#]|$)", link)
+            if "/for-sale/" not in link:
+                continue
+            ref_m = re.search(r"/([A-Za-z]?\d{5,12})(?:[/?#]|$)", link)
             if not ref_m:
                 continue
             pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", f"{title} {snip}")
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
-            if 800000 <= price <= 1000000:
-                is_live, img = check_page_and_photo(link)
-                if not is_live:
-                    continue
-                ref_id = f"REF-{ref_m.group(1)}"
-                upsert_listing({"id": ref_id, "title": title.strip()[:70], "suburb": s, "url": link, "img": img,
-                                "curr_p": price, "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
+            if 750000 <= price <= 1050000:
+                ref_id = f"REF-{ref_m.group(1).upper()}"
+                upsert_listing({"id": ref_id, "title": title.strip()[:70], "suburb": s, "url": link,
+                                "img": item.get("imageUrl", ""), "curr_p": price, "mkt_v": avg_p,
+                                "rent": avg_r, "rates": 680.0, "levies": 1350.0,
                                 "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
                 count += 1
-    stamp = now.strftime("%Y-%m-%d %H:%M")
+    stamp = f"{now.strftime('%Y-%m-%d %H:%M')} ({last_err})"
     conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_scan', ?)", (stamp,))
     conn.commit()
     conn.close()
@@ -126,7 +118,7 @@ def generate_daily_report(stamp=None):
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
     if not rows:
-        lines.append("- No active properties matched R800k–R1m on this run. Check your Serper API key in the sidebar and click **Force Search Now**.")
+        lines.append("- No listings saved yet. Check the status message in the left sidebar next to **Last Daily Scan**.")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         pct_of_mv = (cp / mv) * 100 if mv else 100
         discount_pct = 100.0 - pct_of_mv
