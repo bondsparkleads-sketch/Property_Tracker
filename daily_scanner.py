@@ -58,7 +58,8 @@ def upsert_listing(d):
     conn.close()
 
 def fetch_serper(suburb, serper_key):
-    if not serper_key or not serper_key.strip():
+    serper_key = re.sub(r"[^a-zA-Z0-9]", "", serper_key or "")
+    if not serper_key:
         return [], "No Serper API Key provided"
     q = f'{suburb} property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 (site:property24.com OR site:privateproperty.co.za)'
     try:
