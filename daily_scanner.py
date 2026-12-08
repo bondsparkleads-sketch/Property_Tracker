@@ -66,19 +66,19 @@ def get_last_scan():
 
 def _fetch_one(args):
     suburb, _ = args
-    q = f"{suburb} Pretoria property for sale R800 000 OR R850 000 OR R900 000 OR R950 000 property24 privateproperty"
+    q = f"{suburb} Pretoria property for sale R850 000 OR R900 000 OR R950 000 property24 privateproperty"
     try:
         r = requests.get("https://jina.ai", params={"q": q}, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
         if r.status_code != 200:
-            return suburb, [], f"HTTP {r.status_code}"
+            return suburb, [], f"HTTP {r.status_code}", ""
         items = []
         for m in re.finditer(r"\[([^\]]{5,120})\]\((https?://[^\s\)]+)\)", r.text):
             title, link = m.group(1), m.group(2)
-            ctx = r.text[m.start():m.end() + 280]
+            ctx = r.text[m.start():m.end() + 300]
             items.append({"link": link, "title": title, "snippet": ctx})
-        return suburb, items, "OK"
+        return suburb, items, "OK", r.text[:400]
     except Exception as e:
-        return suburb, [], str(e)[:35]
+        return suburb, [], str(e)[:35], ""
 
 def run_full_scan(force=True, serper_key=""):
     init_db()
@@ -87,7 +87,10 @@ def run_full_scan(force=True, serper_key=""):
         results = list(ex.map(_fetch_one, [(s, serper_key) for s in SUBURBS]))
     count = 0
     status_msg = "OK"
-    for s, items, st_code in results:
+    raw_sample = ""
+    for s, items, st_code, sample in results:
+        if sample and not raw_sample:
+            raw_sample = sample
         if st_code != "OK":
             status_msg = st_code
             continue
@@ -96,15 +99,14 @@ def run_full_scan(force=True, serper_key=""):
             link = item.get("link", "")
             title = item.get("title", "")
             snip = item.get("snippet", "")
-            if not any(d in link for d in ["property24.com", "privateproperty.co.za", "iolproperty.co.za", "myroof.co.za"]):
+            if not any(d in link for d in ["property24.com", "privateproperty.co.za", "iolproperty.co.za", "myroof.co.za", "sahometraders.co.za"]):
                 continue
-            ref_m = re.search(r"/([A-Za-z]?\d{5,12})(?:[/?#]|$)", link)
-            if not ref_m:
-                continue
+            ref_m = re.search(r"([A-Za-z]?\d{5,12})", link)
+            ref_id = f"REF-{ref_m.group(1).upper()}" if ref_m else f"REF-{abs(hash(link)) % 1000000}"
             pm = re.search(r"R\s?(\d{3}[\s,]?\d{3}|\d[\s,]?\d{3}[\s,]?\d{3})", snip)
             price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 895000.0
             if 750000 <= price <= 1050000:
-                upsert_listing({"id": f"REF-{ref_m.group(1).upper()}", "title": title.strip()[:70],
+                upsert_listing({"id": ref_id, "title": title.strip()[:70],
                     "suburb": s, "url": link, "img": "", "curr_p": price,
                     "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
                     "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15})
@@ -112,19 +114,22 @@ def run_full_scan(force=True, serper_key=""):
     stamp = f"{now_str} ({status_msg})"
     conn = sqlite3.connect(DB)
     conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_scan', ?)", (stamp,))
+    conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('raw_sample', ?)", (raw_sample,))
     conn.commit()
     conn.close()
-    generate_daily_report(stamp)
+    generate_daily_report(stamp, raw_sample)
     return count, stamp
 
-def generate_daily_report(stamp=None):
+def generate_daily_report(stamp=None, raw_sample=""):
     stamp = stamp or datetime.now().strftime("%Y-%m-%d %H:%M")
     conn = sqlite3.connect(DB)
     rows = conn.execute("SELECT id, title, suburb, curr_p, mkt_v, rent, dropped, drop_amt, url, img FROM props").fetchall()
     conn.close()
     lines = [f"### Pretoria Active Property Report (Last Scan: {stamp})\n"]
     if not rows:
-        lines.append("- No listings saved yet. Click **Force Search Now** in the sidebar.")
+        lines.append("- No listings saved yet. Check the raw search feed output below to see what Jina returned:\n")
+        if raw_sample:
+            lines.append(f"```text\n{raw_sample}\n```")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         pct_of_mv = (cp / mv) * 100 if mv else 100
         discount_pct = 100.0 - pct_of_mv
