@@ -1,9 +1,7 @@
 import re
 import sqlite3
-import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from datetime import datetime
 
 DB = "pretoria.db"
 SUBURBS = ["Centurion", "Montana", "Annlin", "Faerie Glen", "Garsfontein", "Valhalla"]
@@ -12,6 +10,15 @@ SUBURB_AVG = {
     "Centurion": (1220000, 10800), "Montana": (1180000, 10500),
     "Annlin": (1160000, 10400), "Faerie Glen": (1350000, 11500),
     "Garsfontein": (1380000, 11800), "Valhalla": (1250000, 11200),
+}
+
+PORTAL_LINKS = {
+    "Centurion": ("https://property24.com", "https://privateproperty.co.za"),
+    "Montana": ("https://property24.com", "https://privateproperty.co.za"),
+    "Annlin": ("https://property24.com", "https://privateproperty.co.za"),
+    "Faerie Glen": ("https://property24.com", "https://privateproperty.co.za"),
+    "Garsfontein": ("https://property24.com", "https://privateproperty.co.za"),
+    "Valhalla": ("https://property24.com", "https://privateproperty.co.za"),
 }
 
 def init_db():
@@ -24,7 +31,6 @@ def init_db():
     cols = [r[1] for r in conn.execute("PRAGMA table_info(props)").fetchall()]
     if "img" not in cols:
         conn.execute("ALTER TABLE props ADD COLUMN img TEXT DEFAULT ''")
-    conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     conn.commit()
     conn.close()
 
@@ -49,82 +55,50 @@ def upsert_listing(d):
     conn.commit()
     conn.close()
 
-def extract_og_image(url):
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        html = urllib.request.urlopen(req, timeout=8).read().decode("utf-8", errors="ignore")
-        m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html, re.I)
-        if not m:
-            m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', html, re.I)
-        return m.group(1) if m else ""
-    except Exception:
-        return ""
+def parse_pasted_listing(raw_text, url_input=""):
+    sub = next((s for s in SUBURBS if s.lower() in (raw_text + url_input).lower()), "Centurion")
+    avg_p, avg_r = SUBURB_AVG[sub]
+    pm = re.search(r"R\s?([5-9]\d{2}[\s,]?\d{3}|1[\s,]\d{3}[\s,]\d{3})", raw_text)
+    price = float(re.sub(r"[\s,]", "", pm.group(1))) if pm else 850000.0
+    rm = re.search(r"(?:Rates|Taxes)[^\d]{0,15}R?\s?(\d[\d\s,]{1,6})", raw_text, re.I)
+    rates = float(re.sub(r"[\s,]", "", rm.group(1))) if rm else 650.0
+    lm = re.search(r"Lev(?:y|ies)[^\d]{0,15}R?\s?(\d[\d\s,]{1,6})", raw_text, re.I)
+    levies = float(re.sub(r"[\s,]", "", lm.group(1))) if lm else 1300.0
+    ref_m = re.search(r"(?:Listing\s*Number|Web\s*Ref|Ref)[:\s#]*([A-Z0-9-]{5,15})", raw_text + " " + url_input, re.I)
+    ref_id = ref_m.group(1).upper() if ref_m else f"PTA-{abs(hash(raw_text[:60] + url_input)) % 100000}"
+    lines = [ln.strip() for ln in raw_text.splitlines() if 10 < len(ln.strip()) < 80]
+    title = lines[0] if lines else f"{sub} Investment Property"
+    img = ""
+    if url_input.startswith("http"):
+        try:
+            req = urllib.request.Request(url_input, headers={"User-Agent": "Mozilla/5.0"})
+            html = urllib.request.urlopen(req, timeout=6).read().decode("utf-8", errors="ignore")
+            im = re.search(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html, re.I)
+            img = im.group(1) if im else ""
+        except Exception:
+            pass
+    return {"id": ref_id, "title": title, "suburb": sub, "url": url_input or PORTAL_LINKS[sub][0],
+            "img": img, "curr_p": price, "mkt_v": avg_p, "rent": avg_r, "rates": rates,
+            "levies": levies, "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15}
 
-def fetch_live_suburb(suburb):
-    q = urllib.parse.quote(f'"{suburb}" "for sale" ("R 8" OR "R 9" OR "R8" OR "R9") (site:property24.com OR site:privateproperty.co.za)')
-    rss_url = f"https://bing.com{q}&format=rss"
-    req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
-    found = []
-    try:
-        xml_data = urllib.request.urlopen(req, timeout=15).read()
-        root = ET.fromstring(xml_data)
-        avg_p, avg_r = SUBURB_AVG[suburb]
-        for item in root.findall(".//item")[:8]:
-            title = item.findtext("title") or ""
-            link = item.findtext("link") or ""
-            desc = item.findtext("description") or ""
-            blob = f"{title} {desc}"
-            pm = re.search(r"R\s?([89]\d{2}[\s,]?\d{3}|1[\s,]?000[\s,]?000)", blob)
-            if pm and ("property24.com" in link or "privateproperty.co.za" in link):
-                price = float(re.sub(r"[\s,]", "", pm.group(1)))
-                if 800000 <= price <= 1000000:
-                    ref_m = re.search(r"(\d{6,10}|T\d{6,9})", link)
-                    ref_id = f"REF-{ref_m.group(1)}" if ref_m else f"REF-{abs(hash(link)) % 1000000}"
-                    img = extract_og_image(link)
-                    found.append({
-                        "id": ref_id, "title": title[:75], "suburb": suburb, "url": link, "img": img,
-                        "curr_p": price, "mkt_v": avg_p, "rent": avg_r, "rates": 680.0, "levies": 1350.0,
-                        "reno": 65000.0, "arv": avg_p * 1.12, "arv_rent": avg_r * 1.15
-                    })
-    except Exception:
-        pass
-    return found
-
-def run_full_scan(force=False):
-    init_db()
-    conn = sqlite3.connect(DB)
-    row = conn.execute("SELECT v FROM meta WHERE k='last_scan'").fetchone()
-    now = datetime.now()
-    if not force and row:
-        if now - datetime.strptime(row[0], "%Y-%m-%d %H:%M") < timedelta(hours=24):
-            conn.close()
-            return False, row[0]
-    for s in SUBURBS:
-        for item in fetch_live_suburb(s):
-            upsert_listing(item)
-    stamp = now.strftime("%Y-%m-%d %H:%M")
-    conn.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('last_scan', ?)", (stamp,))
-    conn.commit()
-    conn.close()
-    generate_daily_report(stamp)
-    return True, stamp
-
-def generate_daily_report(stamp=None):
-    stamp = stamp or datetime.now().strftime("%Y-%m-%d %H:%M")
+def generate_daily_report():
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     conn = sqlite3.connect(DB)
     rows = conn.execute("SELECT id, title, suburb, curr_p, mkt_v, rent, dropped, drop_amt, url, img FROM props").fetchall()
     conn.close()
-    lines = [f"### Live Daily Pretoria Property Report (Scanned: {stamp})\n"]
+    lines = [f"### Pretoria Property Deal Report (Generated: {stamp})\n", "#### 1. Tracked Live Listings & References"]
     if not rows:
-        lines.append("- No live listings captured yet. Click **Force Live Search Now** in the sidebar to run a live web scan.")
+        lines.append("- No listings saved yet. Use the **Live Suburb Search Links** below, copy any listing page (`Ctrl+A`, `Ctrl+C`), and paste it into **Tab 3 (Smart Import)**.")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         bmv = (cp / mv) * 100 if mv else 100
         gy = ((rent * 12) / cp) * 100 if cp else 0
         dtag = f" **[PRICE DROP: -R{drop_amt:,.0f}]**" if dropped else ""
-        lines.append(f"#### {sub} — {title} (`{lid}`){dtag}")
+        lines.append(f"##### {sub} — {title} (`Ref: {lid}`){dtag}")
         if img:
             lines.append(f"![Property Photo]({img})")
-        lines.append(f"* **Price:** R{cp:,.0f} ({bmv:.1f}% BMV) | **Est. Rent:** R{rent:,.0f}/mo ({gy:.1f}% Gross Yield)")
-        lines.append(f"* **Reference ID:** `{lid}` | **Source Link:** [Open Live Listing]({url})\n")
+        lines.append(f"* **Price:** R{cp:,.0f} ({bmv:.1f}% BMV) | **Est. Rent:** R{rent:,.0f}/mo ({gy:.1f}% Gross) | [Open Listing]({url})\n")
+    lines.append("#### 2. Live Pre-Filtered Pretoria Search Portals (R800k – R1,000,000)")
+    for s, (p24, pp) in PORTAL_LINKS.items():
+        lines.append(f"- **{s}:** [Property24 (R800k–R1m)]({p24}) | [Private Property (R800k–R1m)]({pp})")
     with open("daily_report.md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
