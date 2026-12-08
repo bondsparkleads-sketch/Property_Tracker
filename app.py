@@ -36,7 +36,7 @@ subs = st.sidebar.multiselect("Suburbs", SUBURBS, default=SUBURBS)
 prange = st.sidebar.slider("Price Range (R)", 500000, 1500000, (800000, 1000000), 25000)
 
 st.title("Pretoria Live BMV Property & BRRRR Engine")
-t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Live Links", "Smart Import & Backup"])
+t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Live Links", "Smart Import & Manage"])
 
 with t2:
     generate_daily_report()
@@ -46,15 +46,14 @@ with t2:
 
 with t3:
     st.subheader("1-Paste Live Listing Extractor")
-    st.caption("Open any listing from the sidebar links -> Press Ctrl+A then Ctrl+C on the listing page -> Paste below:")
     paste_url = st.text_input("Listing URL (from browser address bar)")
-    paste_txt = st.text_area("Paste Full Listing Page Text Here", height=130)
+    paste_txt = st.text_area("Paste Full Listing Page Text Here (Ctrl+A, Ctrl+C)", height=110)
     if st.button("Auto-Extract & Save Listing"):
         if paste_txt.strip():
             parsed = parse_pasted_listing(paste_txt, paste_url.strip())
             upsert_listing(parsed)
             generate_daily_report()
-            st.success(f"Extracted Ref `{parsed['id']}` in {parsed['suburb']} at R{parsed['curr_p']:,.0f} (Rates: R{parsed['rates']:,.0f}, Levies: R{parsed['levies']:,.0f})!")
+            st.success(f"Extracted Ref `{parsed['id']}` in {parsed['suburb']} at R{parsed['curr_p']:,.0f}!")
 
     st.divider()
     st.subheader("Manual Edit / Override Listing")
@@ -75,7 +74,7 @@ with t3:
         reno = b1.number_input("Reno Cost (R)", 0, 2000000, 60000, 5000)
         arv = b2.number_input("After-Repair Value (R)", 0, 5000000, 1280000, 10000)
         arv_r = b3.number_input("Post-Reno Rent (R)", 0, 100000, 12200, 250)
-        img_url = st.text_input("Photo Image URL (right-click photo -> Copy image address)", "")
+        img_url = st.text_input("Photo Image URL (optional)", "")
         if st.form_submit_button("Save / Update"):
             if lid:
                 upsert_listing({"id": lid.strip(), "title": title, "suburb": sub, "url": url, "img": img_url,
@@ -85,6 +84,18 @@ with t3:
                 st.success("Saved!")
 
     st.divider()
+    st.subheader("Delete Sold / Rejected Listing or Restore Backup")
+    conn = sqlite3.connect(DB)
+    existing_ids = [r[0] for r in conn.execute("SELECT id FROM props").fetchall()]
+    if existing_ids:
+        del_id = st.selectbox("Select Reference ID to Delete:", existing_ids)
+        if st.button("Delete Selected Listing"):
+            conn.execute("DELETE FROM props WHERE id=?", (del_id,))
+            conn.commit()
+            generate_daily_report()
+            st.warning(f"Deleted `{del_id}`!")
+    conn.close()
+
     up_csv = st.file_uploader("Restore CSV Backup", type="csv")
     if up_csv is not None:
         cdf = pd.read_csv(up_csv)
