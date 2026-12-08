@@ -2,11 +2,10 @@ import os
 import sqlite3
 import streamlit as st
 import pandas as pd
-from daily_scanner import init_db, upsert_listing, run_full_scan, parse_pasted_listing, generate_daily_report, SUBURBS, DB
+from daily_scanner import init_db, upsert_listing, run_full_scan, generate_daily_report, SUBURBS, SUBURB_PROOF, DB
 
 st.set_page_config(page_title="Pretoria Live Property Engine", layout="wide")
 init_db()
-_, last_scan = run_full_scan(force=False)
 
 def bond(p, r, y=20):
     if p <= 0:
@@ -22,12 +21,24 @@ def max_loan(pmt, r, y=20):
     n = y * 12
     return pmt * ((1 + m) ** n - 1) / (m * (1 + m) ** n)
 
-st.sidebar.header("Live Property Scanner")
+st.sidebar.header("Live Active Property Scanner")
+default_key = st.secrets.get("SERPER_API_KEY", "") if hasattr(st, "secrets") else ""
+serper_key = st.sidebar.text_input("Serper.dev API Key", value=default_key, type="password")
+found_init, last_scan = run_full_scan(force=False, serper_key=serper_key)
 st.sidebar.caption(f"Last Daily Scan: **{last_scan}**")
+
 if st.sidebar.button("Force Search Now"):
-    with st.spinner("Searching individual Pretoria properties..."):
-        found, last_scan = run_full_scan(force=True)
-    st.sidebar.success(f"Scan done ({last_scan})! Found {found} property links.")
+    with st.spinner("Searching & verifying active Pretoria properties..."):
+        found, last_scan = run_full_scan(force=True, serper_key=serper_key)
+    st.sidebar.success(f"Scan done ({last_scan})! Verified {found} active listings.")
+
+if st.sidebar.button("Clear All Listings"):
+    conn = sqlite3.connect(DB)
+    conn.execute("DELETE FROM props")
+    conn.commit()
+    conn.close()
+    generate_daily_report()
+    st.sidebar.warning("Cleared all listings!")
 
 st.sidebar.header("Parameters")
 rate = st.sidebar.number_input("Bond Rate (%)", 7.0, 16.0, 11.25, 0.25)
@@ -40,7 +51,7 @@ subs = st.sidebar.multiselect("Suburbs", SUBURBS, default=SUBURBS)
 prange = st.sidebar.slider("Price Range (R)", 500000, 1500000, (800000, 1000000), 25000)
 
 st.title("Pretoria Live BMV Property & BRRRR Engine")
-t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Photos", "Smart Import & Manage"])
+t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Photos", "Manage & Backup"])
 
 with t2:
     if not os.path.exists("daily_report.md"):
@@ -50,18 +61,7 @@ with t2:
     st.download_button("Download Report (.md)", open("daily_report.md", "rb"), file_name="pretoria_deal_report.md")
 
 with t3:
-    st.subheader("1-Paste Live Listing Extractor")
-    paste_url = st.text_input("Direct Property URL")
-    paste_txt = st.text_area("Paste Listing Page Text (Ctrl+A, Ctrl+C)", height=100)
-    if st.button("Auto-Extract & Save Listing"):
-        if paste_txt.strip():
-            parsed = parse_pasted_listing(paste_txt, paste_url.strip())
-            upsert_listing(parsed)
-            generate_daily_report()
-            st.success(f"Saved Ref `{parsed['id']}` ({parsed['suburb']}) at R{parsed['curr_p']:,.0f}!")
-
-    st.divider()
-    st.subheader("Manual Edit / Override Listing")
+    st.subheader("Manual Edit / Add Active Listing")
     with st.form("f1"):
         c1, c2, c3 = st.columns(3)
         lid = c1.text_input("Reference ID (e.g. REF-1149283)")
@@ -92,8 +92,8 @@ with t3:
     conn = sqlite3.connect(DB)
     existing_ids = [r[0] for r in conn.execute("SELECT id FROM props").fetchall()]
     if existing_ids:
-        del_id = st.selectbox("Delete Sold / Rejected Listing:", existing_ids)
-        if st.button("Delete Selected Listing"):
+        del_id = st.selectbox("Delete Single Listing:", existing_ids)
+        if st.button("Delete Selected"):
             conn.execute("DELETE FROM props WHERE id=?", (del_id,))
             conn.commit()
             generate_daily_report()
@@ -112,7 +112,7 @@ with t1:
     df = pd.read_sql_query("SELECT * FROM props", conn)
     conn.close()
     if df.empty:
-        st.info("Click **'Force Search Now'** in the left sidebar to find individual Pretoria properties for sale.")
+        st.info("Paste your Serper.dev API key in the sidebar and click **'Force Search Now'** to pull fresh, active properties.")
         st.stop()
 
     st.download_button("Download CSV Backup", df.to_csv(index=False).encode("utf-8"), "pretoria_live_backup.csv", "text/csv")
@@ -139,22 +139,41 @@ with t1:
                   (fdf["rent"] >= 10000) & (fdf["Gross Yield %"] > 12) &
                   (fdf["Net Yield %"] >= 10) & (fdf["Rent/Price %"] >= 1.0)]
 
-    st.subheader(f"Qualifying Live Deals: {len(fdf)} (Total Found: {len(df)})")
+    st.subheader(f"Qualifying Active Deals: {len(fdf)} (Total Active Tracked: {len(df)})")
     if fdf.empty:
-        st.warning("No found properties meet ALL strict rules simultaneously. Uncheck 'Strict Rules' in sidebar to view all found properties and engineered offers.")
+        st.warning("No active listings meet ALL strict rules simultaneously. Uncheck 'Strict Rules' in sidebar to view all active deals.")
         st.stop()
 
     st.dataframe(fdf[["img", "id", "suburb", "title", "curr_p", "BMV %", "dropped", "drop_amt", "rent",
                       "Rent/Price %", "Gross Yield %", "Net Yield %", "0% Cashflow", "10% Cashflow", "Offer 0% Dep", "Cash Out", "url"]],
-                 column_config={"img": st.column_config.ImageColumn("Photo"), "url": st.column_config.LinkColumn("Property Link")}, use_container_width=True)
+                 column_config={"img": st.column_config.ImageColumn("Photo"), "url": st.column_config.LinkColumn("Active Link")}, use_container_width=True)
 
-    sel = st.selectbox("Select Property Reference for Deal Report:", fdf["id"].tolist())
+    sel = st.selectbox("Select Property Reference for Deal Report & Proof:", fdf["id"].tolist())
     d = fdf[fdf["id"] == sel].iloc[0]
+    proof_url = SUBURB_PROOF.get(d["suburb"], "https://property24.com")
+    equity_rand = d["mkt_v"] - d["curr_p"]
+    discount_pct = round(100.0 - d["BMV %"], 1)
+
     if d["img"]:
         st.image(d["img"], width=420, caption=f"{d['title']} | Ref: {d['id']}")
+
     st.markdown(f"""
-### Deal Report: {d['title']} | Ref: `{d['id']}` ({d['suburb']}) — [Open Property Page]({d['url']})
-* **Price Drop:** {"YES (-R " + f"{d['drop_amt']:,.0f})" if d['dropped'] else "None recorded"}
+### Deal Report & Verifiable Proof: {d['title']} | Ref: `{d['id']}` ({d['suburb']})
+
+#### 1. Step-by-Step Below Market Value (BMV) Calculation
+* **Comparable Suburb Market Value (`M`):** **R {d['mkt_v']:,.0f}**
+* **Current Asking Price (`P`):** **R {d['curr_p']:,.0f}**
+* **Step A — Instant Equity / Discount in Rands:** `R {d['mkt_v']:,.0f} - R {d['curr_p']:,.0f}` = **R {equity_rand:,.0f}**
+* **Step B — Price as % of Market Value:** `(R {d['curr_p']:,.0f} ÷ R {d['mkt_v']:,.0f}) × 100` = **{d['BMV %']}%** *(Target: `< 75.0%`)*
+* **Step C — Total Discount Below Market Value:** `100% - {d['BMV %']}%` = **{discount_pct}% Below Market Value**
+
+#### 2. Verifiable Proof & Source Links
+* **Live Property Listing (Verify Asking Price, Photos & Agent):** [Open {d['id']} Listing]({d['url']})
+* **Suburb Comparable Market Values & Recent Sales ({d['suburb']}):** [Open Property24 {d['suburb']} Trends & Sold Comps]({proof_url})
+* **Municipal Valuation Roll (Verify Official Tshwane Rates & Valuation):** [City of Tshwane e-Tshwane Portal](https://e-tshwane.co.za)
+
+#### 3. Deal Engineering & Cash-Flow Structure
+* **Price Drop Status:** {"YES (-R " + f"{d['drop_amt']:,.0f})" if d['dropped'] else "None recorded"}
 * **Target Offer for +R{profit:,.0f}/mo (0% Deposit):** **R {d['Offer 0% Dep']:,.0f}**
 * **Target Offer for +R{profit:,.0f}/mo (10% Deposit):** **R {d['Offer 10% Dep']:,.0f}**
 * **Rent Needed at Asking Price (0% Dep):** **R {d['0% Req Rent']:,.0f}/mo** (Current Cashflow: R {d['0% Cashflow']:,.0f}/mo)
