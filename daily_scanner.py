@@ -21,6 +21,9 @@ def init_db():
         init_p REAL, curr_p REAL, mkt_v REAL, rent REAL,
         rates REAL, levies REAL, reno REAL, arv REAL, arv_rent REAL,
         dropped INT, drop_amt REAL, updated TEXT)""")
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(props)").fetchall()]
+    if "img" not in cols:
+        conn.execute("ALTER TABLE props ADD COLUMN img TEXT DEFAULT ''")
     conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     conn.commit()
     conn.close()
@@ -113,7 +116,7 @@ def generate_daily_report(stamp=None):
     conn.close()
     lines = [f"### Live Daily Pretoria Property Report (Scanned: {stamp})\n"]
     if not rows:
-        lines.append("- No live listings captured yet. Click **Force Search Now** in the sidebar to run a live web scan.")
+        lines.append("- No live listings captured yet. Click **Force Live Search Now** in the sidebar to run a live web scan.")
     for lid, title, sub, cp, mv, rent, dropped, drop_amt, url, img in rows:
         bmv = (cp / mv) * 100 if mv else 100
         gy = ((rent * 12) / cp) * 100 if cp else 0
