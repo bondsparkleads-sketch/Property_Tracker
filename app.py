@@ -2,10 +2,11 @@ import os
 import sqlite3
 import streamlit as st
 import pandas as pd
-from daily_scanner import init_db, upsert_listing, fetch_suburb_listings, generate_daily_report, SUBURBS, DB
+from daily_scanner import init_db, upsert_listing, run_full_scan, generate_daily_report, SUBURBS, DB
 
 st.set_page_config(page_title="Pretoria Property Engine", layout="wide")
 init_db()
+ran_now, last_scan = run_full_scan(force=False)
 
 def bond(p, r, y=20):
     if p <= 0:
@@ -21,17 +22,12 @@ def max_loan(pmt, r, y=20):
     n = y * 12
     return pmt * ((1 + m) ** n - 1) / (m * (1 + m) ** n)
 
-st.sidebar.header("Daily Scanner & Controls")
-if st.sidebar.button("Run Daily Search Now"):
-    with st.spinner("Searching Pretoria suburbs..."):
-        found = 0
-        for s in SUBURBS:
-            items = fetch_suburb_listings(s)
-            found += len(items)
-            for item in items:
-                upsert_listing(item)
-        generate_daily_report()
-    st.sidebar.success(f"Search complete! Processed {found} listings.")
+st.sidebar.header("Daily Auto-Scanner")
+st.sidebar.caption(f"Last Daily Scan: **{last_scan}**")
+if st.sidebar.button("Force Search Now"):
+    with st.spinner("Scanning Pretoria suburbs..."):
+        _, last_scan = run_full_scan(force=True)
+    st.sidebar.success(f"Updated at {last_scan}!")
 
 if st.sidebar.button("Load Sample Deals"):
     samples = [
@@ -67,6 +63,7 @@ with t2:
         generate_daily_report()
     with open("daily_report.md", "r", encoding="utf-8") as f:
         st.markdown(f.read())
+    st.download_button("Download Daily Report (.md)", open("daily_report.md", "rb"), file_name="pretoria_daily_report.md")
 
 with t3:
     with st.form("f1"):
@@ -98,7 +95,7 @@ with t1:
     df = pd.read_sql_query("SELECT * FROM props", conn)
     conn.close()
     if df.empty:
-        st.info("Click 'Run Daily Search Now' or 'Load Sample Deals' in the left sidebar.")
+        st.info("Click 'Force Search Now' or 'Load Sample Deals' in the left sidebar.")
         st.stop()
 
     df["BMV %"] = (df["curr_p"] / df["mkt_v"] * 100).round(1)
