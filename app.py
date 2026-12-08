@@ -2,16 +2,7 @@ import os
 import sqlite3
 import streamlit as st
 import pandas as pd
-from daily_scanner import init_db, upsert_listing, run_full_scan, generate_daily_report, SUBURBS, DB
-
-SUBURB_PROOF = {
-    "Centurion": "https://property24.com",
-    "Montana": "https://property24.com",
-    "Annlin": "https://property24.com",
-    "Faerie Glen": "https://property24.com",
-    "Garsfontein": "https://property24.com",
-    "Valhalla": "https://property24.com",
-}
+from daily_scanner import init_db, upsert_listing, run_full_scan, get_last_scan, parse_pasted_listing, generate_daily_report, SUBURBS, SUBURB_PROOF, PORTAL_LINKS, DB
 
 st.set_page_config(page_title="Pretoria Live Property Engine", layout="wide")
 init_db()
@@ -30,24 +21,20 @@ def max_loan(pmt, r, y=20):
     n = y * 12
     return pmt * ((1 + m) ** n - 1) / (m * (1 + m) ** n)
 
-st.sidebar.header("Live Active Property Scanner")
-default_key = st.secrets.get("SERPER_API_KEY", "") if hasattr(st, "secrets") else ""
-serper_key = st.sidebar.text_input("Serper.dev API Key", value=default_key, type="password")
-found_init, last_scan = run_full_scan(force=False, serper_key=serper_key)
-st.sidebar.caption(f"Last Daily Scan: **{last_scan}**")
+st.sidebar.header("Live Property Scanner")
+default_key = st.secrets.get("TAVILY_API_KEY", "") if hasattr(st, "secrets") else ""
+tavily_key = st.sidebar.text_input("Tavily API Key (Free at https://tavily.com)", value=default_key, type="password")
+last_scan = get_last_scan()
+st.sidebar.caption(f"Last Scan: **{last_scan}**")
 
 if st.sidebar.button("Force Search Now"):
-    with st.spinner("Searching & verifying active Pretoria properties..."):
-        found, last_scan = run_full_scan(force=True, serper_key=serper_key)
-    st.sidebar.success(f"Scan done ({last_scan})! Verified {found} active listings.")
+    with st.spinner("Searching active Pretoria listings..."):
+        found, last_scan = run_full_scan(force=True, api_key=tavily_key)
+    st.sidebar.success(f"Scan done ({last_scan})! Found {found} listings.")
 
-if st.sidebar.button("Clear All Listings"):
-    conn = sqlite3.connect(DB)
-    conn.execute("DELETE FROM props")
-    conn.commit()
-    conn.close()
-    generate_daily_report()
-    st.sidebar.warning("Cleared all listings!")
+st.sidebar.header("Direct Portal Links (R800k–R1m)")
+for s, (p24, pp) in PORTAL_LINKS.items():
+    st.sidebar.markdown(f"**{s}:** [P24]({p24}) | [PrivateProp]({pp})")
 
 st.sidebar.header("Parameters")
 rate = st.sidebar.number_input("Bond Rate (%)", 7.0, 16.0, 11.25, 0.25)
@@ -60,17 +47,26 @@ subs = st.sidebar.multiselect("Suburbs", SUBURBS, default=SUBURBS)
 prange = st.sidebar.slider("Price Range (R)", 500000, 1500000, (800000, 1000000), 25000)
 
 st.title("Pretoria Live BMV Property & BRRRR Engine")
-t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Photos", "Manage & Backup"])
+t1, t2, t3 = st.tabs(["Deal Pipeline", "Daily Report & Links", "Smart Paste & Manage"])
 
 with t2:
-    if not os.path.exists("daily_report.md"):
-        generate_daily_report()
+    generate_daily_report()
     with open("daily_report.md", "r", encoding="utf-8") as f:
         st.markdown(f.read())
     st.download_button("Download Report (.md)", open("daily_report.md", "rb"), file_name="pretoria_deal_report.md")
 
 with t3:
-    st.subheader("Manual Edit / Add Active Listing")
+    st.subheader("1-Paste Live Listing Extractor (From P24 / Private Property)")
+    paste_url = st.text_input("Direct Property URL")
+    paste_txt = st.text_area("Paste Full Listing Page Text (Ctrl+A, Ctrl+C)", height=90)
+    if st.button("Auto-Extract & Save"):
+        if paste_txt.strip():
+            parsed = parse_pasted_listing(paste_txt, paste_url.strip())
+            upsert_listing(parsed)
+            generate_daily_report()
+            st.success(f"Saved `{parsed['id']}` ({parsed['suburb']}) at R{parsed['curr_p']:,.0f}!")
+
+    st.divider()
     with st.form("f1"):
         c1, c2, c3 = st.columns(3)
         lid = c1.text_input("Reference ID (e.g. REF-1149283)")
@@ -78,8 +74,8 @@ with t3:
         sub = c3.selectbox("Suburb", SUBURBS)
         c4, c5, c6 = st.columns(3)
         cp = c4.number_input("Asking Price (R)", 100000, 5000000, 850000, 10000)
-        mv = c5.number_input("Comparable Market Value (R)", 100000, 5000000, 1180000, 10000)
-        rent = c6.number_input("Expected Monthly Rent (R)", 1000, 100000, 10500, 250)
+        mv = c5.number_input("Market Value (R)", 100000, 5000000, 1180000, 10000)
+        rent = c6.number_input("Expected Rent (R/mo)", 1000, 100000, 10500, 250)
         c7, c8, c9 = st.columns(3)
         rates = c7.number_input("Rates (R/mo)", 0, 10000, 650, 50)
         levies = c8.number_input("Levies (R/mo)", 0, 10000, 1300, 50)
@@ -101,7 +97,7 @@ with t3:
     conn = sqlite3.connect(DB)
     existing_ids = [r[0] for r in conn.execute("SELECT id FROM props").fetchall()]
     if existing_ids:
-        del_id = st.selectbox("Delete Single Listing:", existing_ids)
+        del_id = st.selectbox("Delete Listing:", existing_ids)
         if st.button("Delete Selected"):
             conn.execute("DELETE FROM props WHERE id=?", (del_id,))
             conn.commit()
@@ -121,7 +117,7 @@ with t1:
     df = pd.read_sql_query("SELECT * FROM props", conn)
     conn.close()
     if df.empty:
-        st.info("Paste your Serper.dev API key in the sidebar and click **'Force Search Now'** to pull fresh, active properties.")
+        st.info("Get a free Tavily API key at https://tavily.com to auto-scan, OR click any P24/PrivateProp link in the sidebar and paste a listing into Tab 3.")
         st.stop()
 
     st.download_button("Download CSV Backup", df.to_csv(index=False).encode("utf-8"), "pretoria_live_backup.csv", "text/csv")
@@ -148,9 +144,9 @@ with t1:
                   (fdf["rent"] >= 10000) & (fdf["Gross Yield %"] > 12) &
                   (fdf["Net Yield %"] >= 10) & (fdf["Rent/Price %"] >= 1.0)]
 
-    st.subheader(f"Qualifying Active Deals: {len(fdf)} (Total Active Tracked: {len(df)})")
+    st.subheader(f"Qualifying Deals: {len(fdf)} (Total Tracked: {len(df)})")
     if fdf.empty:
-        st.warning("No active listings meet ALL strict rules simultaneously. Uncheck 'Strict Rules' in sidebar to view all active deals.")
+        st.warning("No tracked listings meet ALL strict rules yet. Uncheck 'Strict Rules' in sidebar to view all tracked deals.")
         st.stop()
 
     st.dataframe(fdf[["img", "id", "suburb", "title", "curr_p", "BMV %", "dropped", "drop_amt", "rent",
