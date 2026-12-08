@@ -175,7 +175,8 @@ with t1:
     st.markdown(f"**2. Verifiable Proof & Source Links**")
     st.markdown(f"* [Open Active Property Listing ({d['id']})]({d['url']}) | [Verify {d['suburb']} Suburb Comps & Trends]({proof_url}) | [City of Tshwane Valuation Roll](https://e-tshwane.co.za)")
     st.markdown(f"**3. Deal Engineering & Cash-Flow Structure**")
-    st.markdown(f"* **Price Drop:** {'YES (-R ' + f'{d[\"drop_amt\"]:,.0f})' if d['dropped'] else 'None recorded'} | **BRRRR Cash-Out ({ltv}% LTV on R {d['arv']:,.0f} ARV):** **R {d['Cash Out']:,.0f}**")
+drop_txt = f"YES (-R {d['drop_amt']:,.0f})" if d["dropped"] else "None recorded"
+st.markdown(f"* **Price Drop:** {drop_txt} | **BRRRR Cash-Out ({ltv}% LTV on R {d['arv']:,.0f} ARV):** **R {d['Cash Out']:,.0f}**")
     st.markdown(f"* **0% Deposit:** Offer **R {d['Offer 0% Dep']:,.0f}** for +R{profit:,.0f}/mo | Rent needed at asking: **R {d['0% Req Rent']:,.0f}/mo** (Current CF: R {d['0% Cashflow']:,.0f}/mo)")
     st.markdown(f"* **10% Deposit:** Offer **R {d['Offer 10% Dep']:,.0f}** for +R{profit:,.0f}/mo | Rent needed at asking: **R {d['10% Req Rent']:,.0f}/mo** (Current CF: R {d['10% Cashflow']:,.0f}/mo)")
 # END
